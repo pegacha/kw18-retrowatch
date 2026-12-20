@@ -49,34 +49,79 @@ class Mask(val width: Int, val height: Int, val lit: BooleanArray = BooleanArray
 }
 
 /**
- * Text effects, chosen as presets: each is worked out once on the phone, as a second mask under
- * the text in its own colour, so the watch only draws two layers. One effect at a time.
+ * A picture in levels, row by row: 0 is transparent, 1 and up a level of an effect, nearest the
+ * text first. The face keeps it as palette indices (a 16-colour picture), each level drawn in its
+ * own colour.
  */
-enum class TextEffect(val label: String, internal val padding: Int) {
-    NONE("None", 0),
-    SHADOW("Drop shadow", 2),
-    GLOW("Glow", 2),
-    OUTLINE("Outline", 1);
+class Shade(val width: Int, val height: Int, val level: IntArray = IntArray(width * height)) {
+    init {
+        require(width in 1..255 && height in 1..255 && level.size == width * height) { "a shade is 1-255 × 1-255 pixels" }
+    }
+
+    operator fun get(x: Int, y: Int): Int = if (x in 0 until width && y in 0 until height) level[y * width + x] else 0
+
+    /** As the face format wants it: palette index [slotOf] each level, two pixels a byte, rows padded. */
+    fun toFaceBytes(slotOf: (Int) -> Int): ByteArray {
+        val rowBytes = (width + 1) / 2
+        val out = ByteArray(rowBytes * height)
+        for (y in 0 until height) for (x in 0 until width) {
+            val l = level[y * width + x]
+            if (l == 0) continue
+            val slot = slotOf(l) and 0x0F
+            val at = y * rowBytes + x / 2
+            out[at] = (out[at].toInt() or if (x % 2 == 0) slot shl 4 else slot).toByte()
+        }
+        return out
+    }
+}
+
+/**
+ * Text effects, chosen as presets: each is worked out once on the phone, as a picture under the
+ * text, so the watch only draws layers. One effect at a time. An effect's levels are its colour
+ * mixed into the face's background by [strengths] (percent, nearest the text first): on a plain
+ * background that is what see-through would look like.
+ */
+enum class TextEffect(val label: String, internal val padding: Int, val strengths: List<Int>) {
+    NONE("None", 0, emptyList()),
+    SHADOW("Drop shadow", 2, listOf(60)),
+    GLOW("Soft glow", 3, listOf(70, 45, 20)),
+    OUTLINE("Outline", 1, listOf(100));
 
     /**
-     * The effect's mask for [text]: [padding] pixels bigger on every side, so it's drawn
-     * [padding] pixels up and left of the text.
+     * The effect for [text]: [padding] pixels bigger on every side, so it's drawn [padding]
+     * pixels up and left of the text.
      */
-    fun under(text: Mask): Mask {
+    fun under(text: Mask): Shade {
         val p = padding
-        val out = Mask(text.width + 2 * p, text.height + 2 * p)
-        for (y in 0 until text.height) for (x in 0 until text.width) {
-            if (!text[x, y]) continue
-            when (this) {
-                NONE -> Unit
-                SHADOW -> out[x + p + SHADOW_OFFSET, y + p + SHADOW_OFFSET] = true
-                // Every pixel within the radius, a round brush.
-                GLOW, OUTLINE -> for (dy in -p..p) for (dx in -p..p) {
-                    if (dx * dx + dy * dy <= p * p + p) out[x + p + dx, y + p + dy] = true
-                }
+        val out = Shade(text.width + 2 * p, text.height + 2 * p)
+        if (this == NONE) return out
+        for (y in 0 until out.height) for (x in 0 until out.width) {
+            out.level[y * out.width + x] = when (this) {
+                SHADOW -> if (text[x - p - SHADOW_OFFSET, y - p - SHADOW_OFFSET]) 1 else 0
+                // Rings by distance from the nearest lit pixel: round, fading outwards.
+                else -> ringOf(nearest(text, x - p, y - p, p))
             }
         }
         return out
+    }
+
+    /** The squared distance to the nearest lit pixel of [text] within [reach], or -1. */
+    private fun nearest(text: Mask, x: Int, y: Int, reach: Int): Int {
+        var best = -1
+        for (dy in -reach..reach) for (dx in -reach..reach) {
+            if (text[x + dx, y + dy]) {
+                val d = dx * dx + dy * dy
+                if (best < 0 || d < best) best = d
+            }
+        }
+        return best
+    }
+
+    // Ring k holds distances up to k (k² + k, for round edges); none beyond the last.
+    private fun ringOf(distance: Int): Int {
+        if (distance < 0) return 0
+        for (k in 1..strengths.size) if (distance <= k * k + k) return k
+        return 0
     }
 
     private companion object {
@@ -109,6 +154,16 @@ class FaceBuilder(colours: List<Int>) {
         val height = glyphs[0].height
         require(glyphs.all { it.width == width && it.height == height }) { "every glyph the same size" }
         assets += Asset(ASSET_MASK, width, height, glyphs.map { it.toFaceBytes() })
+        return assets.size - 1
+    }
+
+    /** A strip of same-sized shades (text effects), each level drawn in palette colour [slotOf] it. */
+    fun addShades(glyphs: List<Shade>, slotOf: (Int) -> Int): Int {
+        require(glyphs.isNotEmpty() && glyphs.size <= 255)
+        val width = glyphs[0].width
+        val height = glyphs[0].height
+        require(glyphs.all { it.width == width && it.height == height }) { "every glyph the same size" }
+        assets += Asset(ASSET_INDEX4, width, height, glyphs.map { it.toFaceBytes(slotOf) })
         return assets.size - 1
     }
 
@@ -204,6 +259,7 @@ class FaceBuilder(colours: List<Int>) {
         private const val BAR = 8
         private const val RECT = 9
         private const val ASSET_MASK = 1
+        private const val ASSET_INDEX4 = 3
 
         private const val HEADER_SIZE = 16
         private const val ASSET_SIZE = 8

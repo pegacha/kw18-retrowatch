@@ -105,13 +105,42 @@ class FaceTemplatesTest {
         }
     }
 
+    private fun levels(vararg rows: String) = rows.joinToString("").map { if (it == '.') 0 else it.digitToInt() }.toIntArray()
+
     @Test
-    fun effectsAreMasksUnderTheText() {
+    fun effectsAreLevelsUnderTheText() {
         val dot = Mask.fromRows("X")
-        assertArrayEquals(Mask.fromRows(".....", ".....", ".....", ".....", "....X").lit, TextEffect.SHADOW.under(dot).lit)
-        assertArrayEquals(Mask.fromRows("XXX", "XXX", "XXX").lit, TextEffect.OUTLINE.under(dot).lit)
-        assertArrayEquals(Mask.fromRows(".XXX.", "XXXXX", "XXXXX", "XXXXX", ".XXX.").lit, TextEffect.GLOW.under(dot).lit)
-        assertEquals(0, TextEffect.NONE.under(dot).lit.count { it })
+        assertArrayEquals(levels(".....", ".....", ".....", ".....", "....1"), TextEffect.SHADOW.under(dot).level)
+        assertArrayEquals(levels("111", "111", "111"), TextEffect.OUTLINE.under(dot).level)
+        // Rings fading outwards, round.
+        assertArrayEquals(
+            levels(
+                "..333..",
+                ".32223.",
+                "3211123",
+                "3211123",
+                "3211123",
+                ".32223.",
+                "..333..",
+            ),
+            TextEffect.GLOW.under(dot).level,
+        )
+        assertEquals(0, TextEffect.NONE.under(dot).level.count { it != 0 })
+        assertEquals(listOf(70, 45, 20), TextEffect.GLOW.strengths)
+    }
+
+    @Test
+    fun shadesArePaletteIndicesTwoPixelsAByte() {
+        val shade = Shade(3, 1, intArrayOf(1, 0, 2))
+        assertArrayEquals(byteArrayOf(0x40, 0x50), shade.toFaceBytes { it + 3 })
+    }
+
+    @Test
+    fun effectColoursAreMixedIntoTheBackground() {
+        val design = FaceDesign(effect = TextEffect.SHADOW, background = 0x000000, effectColour = 0xFF8000)
+        val face = FaceFile.parse(FaceTemplates(awt, Locale.ENGLISH).build(design).bytes)
+        // 60 % of the colour over black.
+        assertEquals(0x994D00, face.colours[4])
     }
 
     @Test

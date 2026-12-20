@@ -53,7 +53,7 @@ data class FaceDesign(
     val background: Int = 0x000000,
     val main: Int = 0xFFD600,
     val accent: Int = 0xFF8C1E,
-    val effectColour: Int = 0x7A3A00,
+    val effectColour: Int = 0xFF8C1E,
     val seconds: Boolean = true,
     val info: Set<FaceInfo> = setOf(FaceInfo.WEEKDAY, FaceInfo.DATE, FaceInfo.STEPS, FaceInfo.BATTERY),
 )
@@ -68,7 +68,9 @@ class BuiltFace(val bytes: ByteArray, val leftOut: Set<FaceInfo>)
 class FaceTemplates(private val renderer: GlyphRenderer, private val locale: Locale = Locale.getDefault()) {
 
     fun build(design: FaceDesign): BuiltFace {
-        val face = FaceBuilder(listOf(design.background, design.main, design.accent, design.effectColour, dim(design)))
+        // The effect's levels: its colour mixed into the background, strongest first.
+        val effectLevels = design.effect.strengths.map { mix(design.effectColour, design.background, it) }
+        val face = FaceBuilder(listOf(design.background, design.main, design.accent, dim(design)) + effectLevels)
         val text = Text(face, design)
         val leftOut = when (design.template) {
             FaceTemplate.DIGITAL -> digital(face, text, design)
@@ -90,7 +92,8 @@ class FaceTemplates(private val renderer: GlyphRenderer, private val locale: Loc
 
         fun strip(glyphs: List<Mask>): Strip {
             val text = face.addMasks(glyphs)
-            val effect = if (design.effect == TextEffect.NONE) null else face.addMasks(glyphs.map { design.effect.under(it) })
+            val effect = if (design.effect == TextEffect.NONE) null
+            else face.addShades(glyphs.map { design.effect.under(it) }) { level -> EFFECT_FIRST + level - 1 }
             return Strip(text, effect, glyphs[0].width, glyphs[0].height)
         }
 
@@ -101,17 +104,17 @@ class FaceTemplates(private val renderer: GlyphRenderer, private val locale: Loc
             made.getOrPut("$names $sizePx") { strip(nameMasks(names, design.font, sizePx)) }
 
         fun number(x: Int, y: Int, s: Strip, source: Int, places: Int, colour: Int = MAIN, flags: Int = 0, advance: Int = s.width) {
-            s.effect?.let { face.number(x - pad, y - pad, it, source, places, advance, EFFECT, flags) }
+            s.effect?.let { face.number(x - pad, y - pad, it, source, places, advance, MAIN, flags) }
             face.number(x, y, s.text, source, places, advance, colour, flags)
         }
 
         fun glyph(x: Int, y: Int, s: Strip, source: Int, low: Int, high: Int, colour: Int = MAIN) {
-            s.effect?.let { face.glyph(x - pad, y - pad, it, source, low, high, EFFECT) }
+            s.effect?.let { face.glyph(x - pad, y - pad, it, source, low, high, MAIN) }
             face.glyph(x, y, s.text, source, low, high, colour)
         }
 
         fun image(x: Int, y: Int, s: Strip, colour: Int = MAIN, flags: Int = 0) {
-            s.effect?.let { face.image(x - pad, y - pad, it, colour = EFFECT, flags = flags) }
+            s.effect?.let { face.image(x - pad, y - pad, it, colour = MAIN, flags = flags) }
             face.image(x, y, s.text, colour = colour, flags = flags)
         }
     }
@@ -342,9 +345,12 @@ class FaceTemplates(private val renderer: GlyphRenderer, private val locale: Loc
         return minor to major
     }
 
-    private fun dim(design: FaceDesign): Int {
-        fun mix(shift: Int) = ((design.main shr shift and 0xFF) + 3 * (design.background shr shift and 0xFF)) / 4
-        return mix(16) shl 16 or (mix(8) shl 8) or mix(0)
+    private fun dim(design: FaceDesign): Int = mix(design.main, design.background, 25)
+
+    /** [top] over [under] at [percent] %. */
+    private fun mix(top: Int, under: Int, percent: Int): Int {
+        fun channel(shift: Int) = ((top shr shift and 0xFF) * percent + (under shr shift and 0xFF) * (100 - percent) + 50) / 100
+        return channel(16) shl 16 or (channel(8) shl 8) or channel(0)
     }
 
     private companion object {
@@ -356,8 +362,8 @@ class FaceTemplates(private val renderer: GlyphRenderer, private val locale: Loc
         // Palette slots.
         const val MAIN = 1
         const val ACCENT = 2
-        const val EFFECT = 3
-        const val DIM = 4
+        const val DIM = 3
+        const val EFFECT_FIRST = 4  // the effect's levels, strongest first
 
         const val HOUR24 = 12
         const val DATE_GAP = 4

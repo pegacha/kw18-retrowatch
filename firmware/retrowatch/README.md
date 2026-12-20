@@ -7,7 +7,7 @@ device-info reply. The stock firmware reports 2806. Our images report
 something below 100: the dumper 1, RetroWatch `FIRMWARE_VERSION` from
 `version.h`. Features only RetroWatch has are offered only while it runs.
 
-What it does so far (version 31, built; 30 is the published image, neither
+What it does so far (version 31, the published image, not
 yet on the watch; 27 is kept there since 2026-12-18, 28 ran on trial; 11,
 13, 15 and 17 to 26 ran before it, 22 and 25 kept):
 
