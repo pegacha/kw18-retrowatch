@@ -43,6 +43,9 @@ void lcd_init(enum lcd_panel panel);
 
 void lcd_backlight(int on);
 
+// Puts the panel to sleep, for the watch switched off; lcd_init() wakes it.
+void lcd_sleep(void);
+
 // What the panel answers, read the way the stock firmware reads its ID:
 // the 4 bytes of ID (command 04) read at the start of lcd_init(), the ID
 // again now, 5 bytes of display status (09) and 2 of power mode (0A). All FF

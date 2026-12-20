@@ -18,6 +18,10 @@ int battery_percent(void);
 // corrupt the flash; 20% is the owner's floor for updates.
 int battery_allows_flash_writes(void);
 
+// Whether settings, messages and history may be written to flash: above the
+// lowest level of the stock table (0 %). Below it the watch switches off.
+int battery_allows_saving(void);
+
 // The smoothed voltage at the pin, in mV.
 int battery_millivolts(void);
 

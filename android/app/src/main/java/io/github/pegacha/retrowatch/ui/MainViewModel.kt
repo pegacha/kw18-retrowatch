@@ -18,6 +18,7 @@ import io.github.pegacha.retrowatch.notifications.NotificationApp
 import io.github.pegacha.retrowatch.phone.CallRejecter
 import io.github.pegacha.retrowatch.phone.PhoneOptions
 import io.github.pegacha.retrowatch.protocol.NotificationType
+import io.github.pegacha.retrowatch.protocol.WatchReply
 import io.github.pegacha.retrowatch.service.WatchService
 import io.github.pegacha.retrowatch.settings.WatchSettings
 import io.github.pegacha.retrowatch.update.UpdateState
@@ -26,10 +27,12 @@ import io.github.pegacha.retrowatch.watch.WatchStatus
 import io.github.pegacha.retrowatch.weather.WeatherState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -172,6 +175,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun syncTime() = watchManager.syncTime()
 
     fun findWatch(enabled: Boolean) = watchManager.findWatch(enabled)
+
+    fun restartWatch() = watchManager.restartWatch()
+
+    fun clearWatchData() = watchManager.clearWatchData()
+
+    fun setWatchCameraMode(open: Boolean) = watchManager.setCameraMode(open)
+
+    /** The watch's camera keys: a press there takes a photo; a hold closes the camera. */
+    val cameraKeys: Flow<WatchReply> =
+        watchManager.replies.filter { it is WatchReply.CameraShutter || it is WatchReply.CameraMode }
 
     fun refresh() {
         watchManager.refresh()

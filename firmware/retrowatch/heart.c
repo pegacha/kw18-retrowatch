@@ -4,6 +4,7 @@
 
 #include "drivers.h"
 #include "heart_rate.h"
+#include "history.h"
 #include "i2c_bus.h"
 
 #define CHIP_ID       0x73
@@ -174,6 +175,7 @@ void heart_poll(void)
 	if (clock_time_exceed(measure_started, HEART_MEASURE_MS * 1000)) {
 		u32 elapsed_ms = (clock_time() - measure_started) / (1000 * sys_tick_per_us);
 		last_bpm = heart_rate_bpm(elapsed_ms);
+		history_note_heart_rate(last_bpm);
 		measuring = 0;
 		heart_stop();
 	}

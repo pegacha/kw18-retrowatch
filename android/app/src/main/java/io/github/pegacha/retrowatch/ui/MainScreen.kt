@@ -59,6 +59,7 @@ fun MainScreen(viewModel: MainViewModel) {
     val appearance by viewModel.appearance.collectAsStateWithLifecycle()
     var choosingAppearance by rememberSaveable { mutableStateOf(false) }
     var openFirmware by rememberSaveable { mutableStateOf(false) }
+    var openCamera by rememberSaveable { mutableStateOf(false) }
 
     AppBackground(appearance.background, appearance.parallax) {
         if (choosingAppearance) {
@@ -68,6 +69,11 @@ fun MainScreen(viewModel: MainViewModel) {
 
         if (openFirmware) {
             FirmwareScreen(onBack = { openFirmware = false })
+            return@AppBackground
+        }
+
+        if (openCamera) {
+            CameraScreen(viewModel, onBack = { openCamera = false })
             return@AppBackground
         }
 
@@ -106,7 +112,7 @@ fun MainScreen(viewModel: MainViewModel) {
                     Crossfade(targetState = tab, label = "tab") { shown ->
                         when (shown) {
                             Tab.TODAY -> TodayTab(viewModel, Modifier)
-                            Tab.WATCH -> WatchTab(viewModel, Modifier)
+                            Tab.WATCH -> WatchTab(viewModel, Modifier, onOpenCamera = { openCamera = true })
                             Tab.SETTINGS -> SettingsTab(
                                 viewModel,
                                 Modifier,

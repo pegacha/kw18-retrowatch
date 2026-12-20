@@ -21,6 +21,11 @@
 
     <!-- Weather: download forecasts, for roughly where the phone is. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The watch's camera remote: the app's own camera screen takes the photo. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- Saving photos before Android 10, which had no app-own folders in Pictures. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
     <!-- Self-update from GitHub releases, and reconnecting after a reboot or an update. -->

@@ -3,6 +3,7 @@
 #include "power.h"
 
 #include "activity.h"
+#include "bluetooth.h"
 #include "board.h"
 #include "drivers.h"
 #include "heart.h"
@@ -14,8 +15,10 @@
 #include "update_gate.h"
 
 #define AWAKE_AFTER_START_US  (120u * 1000 * 1000)
+#define OFF_SLEEP_US          (2u * 1000 * 1000)
 
 static int kept_at_start;
+static int off;
 static u32 started_at;
 static int start_window_over;
 
@@ -65,8 +68,24 @@ static void arm_wakeup_pins(void)
 	gpio_set_wakeup(PIN_CHARGER, gpio_read(PIN_CHARGER) ? 0 : 1, 1);
 }
 
+// Switched off, nothing runs but the clock: the chip sleeps whole seconds at
+// a time, once the link has ended and while no input needs timing.
+static void sleep_while_off(void)
+{
+	bls_pm_setSuspendMask(SUSPEND_DISABLE);
+	if (bluetooth_connected() || inputs_settling()) {
+		return;
+	}
+	arm_wakeup_pins();
+	cpu_sleep_wakeup(SUSPEND_MODE, PM_WAKEUP_CORE | PM_WAKEUP_TIMER, clock_time() + OFF_SLEEP_US * sys_tick_per_us);
+}
+
 void power_poll(void)
 {
+	if (off) {
+		sleep_while_off();
+		return;
+	}
 	if (busy()) {
 		bls_pm_setSuspendMask(SUSPEND_DISABLE);
 		return;
@@ -81,4 +100,22 @@ void power_poll(void)
 int power_sleeps_when_idle(void)
 {
 	return kept_at_start;
+}
+
+void power_switch_off(void)
+{
+	off = 1;
+	heart_stop();
+	bluetooth_set_radio(0);
+}
+
+void power_switch_on(void)
+{
+	off = 0;
+	bluetooth_set_radio(1);
+}
+
+int power_is_off(void)
+{
+	return off;
 }

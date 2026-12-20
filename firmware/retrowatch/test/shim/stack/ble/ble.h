@@ -7,6 +7,8 @@
 #define SUSPEND_ADV     0x01
 #define SUSPEND_CONN    0x02
 #define PM_WAKEUP_CORE  0x20
+#define PM_WAKEUP_TIMER 0x40
+#define SUSPEND_MODE    0
 
 void bls_pm_setSuspendMask(u8 mask);
 void bls_pm_setWakeupSource(u16 source);

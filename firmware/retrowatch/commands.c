@@ -8,12 +8,15 @@
 #include "board.h"
 #include "drivers.h"
 #include "heart.h"
+#include "history.h"
 #include "inputs.h"
 #include "lcd.h"
 #include "maintenance.h"
 #include "messages.h"
+#include "profile.h"
 #include "schedule.h"
 #include "screens.h"
+#include "settings.h"
 #include "stack_check.h"
 #include "wall_clock.h"
 #include "weather.h"
@@ -30,8 +33,11 @@ enum opcode {
 	OP_DISCONNECT_ALERT = 0x05,
 	OP_BUTTON_EVENT     = 0x06,  // the watch to the phone: 06 01 on/off finds the phone
 	OP_MOVE_REMINDER    = 0x08,
+	OP_SLEEP_WINDOW     = 0x09,
 	OP_BATTERY          = 0x0B,
+	OP_CAMERA           = 0x07,  // 07 01 opens the camera screen, 07 00 closes it
 	OP_DEVICE_INFO      = 0x0C,
+	OP_RESTART          = 0x0E,  // 0E 01 restarts, 0E 02 clears the data
 	OP_ALARM            = 0x0D,
 	OP_DATA_DAYS        = 0x0F,
 	OP_NOTIFICATION     = 0x12,
@@ -42,6 +48,7 @@ enum opcode {
 	OP_REJECT_CALL      = 0x1F,  // the watch to the phone
 	OP_DO_NOT_DISTURB   = 0x21,
 	OP_DAY_HISTORY      = 0x24,
+	OP_DEVICE_NAME      = 0x2C,  // 2C 1D 00 name sets it; anything else asks
 	OP_WATER_REMINDERS  = 0x27,
 	OP_SCREEN_ON_TIME   = 0x2A,  // 2A 01 seconds sets it; 2A 00 asks, unanswered here
 	OP_BREATHING        = 0x31,
@@ -73,8 +80,14 @@ static int disconnect_alert;   // on in the app: buzz when the phone is gone
 static int lost_since_set;
 static u32 lost_since;
 static int battery_sent = -1;  // the battery packet last sent: percent, plus 0x100 while charging
+// A day's history goes out a packet at a time, as the send queue has room.
+static int sending_history;
+static history_cursor_t history_cursor;
+static u8 history_packet[PACKET_SIZE];
+static int history_packet_ready;
 
 #define PHONE_LOST_AFTER_MS 10000
+#define NAME_MARK           0x1D  // the second byte of a name packet, as the stock app sends it
 
 static int send_packet(const u8 *packet)
 {
@@ -108,16 +121,34 @@ static void set_time(const u8 *data, int length)
 	send_packet(echo);
 }
 
-// Today's totals: the time, then steps (3 bytes); distance, calories and
-// sleep stay zero, as this firmware doesn't work them out.
+static void put24(u8 *out, u32 value)
+{
+	out[0] = value;
+	out[1] = value >> 8;
+	out[2] = value >> 16;
+}
+
+static void put16(u8 *out, u32 value)
+{
+	out[0] = value;
+	out[1] = value >> 8;
+}
+
+// Today's totals: the time, steps, distance (m) and kcal (3 bytes each),
+// then last night's sleep in minutes: total, light, deep (2 bytes each).
 static void reply_current_activity(void)
 {
 	u8 packet[PACKET_SIZE] = {OP_CURRENT_ACTIVITY};
 	put32(packet + 1, wall_clock_seconds());
-	u32 steps = activity_steps_today();
-	packet[5] = steps;
-	packet[6] = steps >> 8;
-	packet[7] = steps >> 16;
+	u32 steps = history_steps_today();
+	put24(packet + 5, steps);
+	put24(packet + 8, profile_distance_m(steps));
+	put24(packet + 11, profile_kcal(steps));
+	sleep_summary_t night;
+	history_last_night(&night);
+	put16(packet + 14, night.total);
+	put16(packet + 16, night.light);
+	put16(packet + 18, night.deep);
 	send_packet(packet);
 }
 
@@ -303,18 +334,81 @@ static void send_battery_if_changed(void)
 	}
 }
 
-// A mask of the days that hold history: none yet.
-static void reply_data_days(void)
+// `2C 1D index name`: the name, up to 13 characters, in the first packet
+// (index 0). Anything else asks for it: `2C 1D 00 name`.
+static void handle_device_name(const u8 *data, int length)
 {
-	u8 packet[PACKET_SIZE] = {OP_DATA_DAYS};
+	if (length > 3 && data[1] == NAME_MARK) {
+		if (data[2] == 0) {
+			int name_length = 0;
+			while (3 + name_length < length && name_length < BLUETOOTH_NAME_MAX && data[3 + name_length]) {
+				++name_length;
+			}
+			bluetooth_set_name(data + 3, name_length);
+		}
+		return;
+	}
+	u8 packet[PACKET_SIZE] = {OP_DEVICE_NAME, NAME_MARK, 0};
+	bluetooth_name(packet + 3);
 	send_packet(packet);
 }
 
-// "No data for that day", as the stock firmware says it.
-static void reply_day_history(void)
+// `0E 01` restarts; `0E 02` forgets the settings, the messages and the
+// history, then restarts, as the stock firmware's "clear data".
+static __attribute__((noinline)) void handle_restart(const u8 *data, int length)
 {
-	u8 packet[PACKET_SIZE] = {OP_DAY_HISTORY | OP_FAILED_BIT};
+	if (length < 2 || (data[1] != 1 && data[1] != 2)) {
+		return;
+	}
+	if (data[1] == 2) {
+		settings_clear();
+		messages_clear();
+		history_clear();
+	}
+	maintenance_request_reboot();
+}
+
+// A mask of the days that hold history. Like the stock firmware, no answer
+// until the clock is set.
+static void reply_data_days(void)
+{
+	if (!wall_clock_is_set()) {
+		return;
+	}
+	u8 packet[PACKET_SIZE] = {OP_DATA_DAYS};
+	put32(packet + 1, history_days_with_data());
 	send_packet(packet);
+}
+
+// `24 days-ago`: that day's slots, sent from commands_poll(); `A4 FF` if it
+// holds nothing, as the stock firmware says it.
+static void start_day_history(const u8 *data, int length)
+{
+	int days_ago = length > 1 ? data[1] : 0;
+	if (wall_clock_is_set() && history_day_begin(days_ago, &history_cursor)) {
+		sending_history = 1;
+		history_packet_ready = 0;
+		return;
+	}
+	u8 packet[PACKET_SIZE] = {OP_DAY_HISTORY | OP_FAILED_BIT, 0xFF};
+	send_packet(packet);
+}
+
+static void send_day_history(void)
+{
+	while (sending_history) {
+		if (!history_packet_ready) {
+			if (!history_day_next(&history_cursor, history_packet)) {
+				sending_history = 0;
+				return;
+			}
+			history_packet_ready = 1;
+		}
+		if (!send_packet(history_packet)) {
+			return;  // the queue is full: the rest on a later pass
+		}
+		history_packet_ready = 0;
+	}
 }
 
 void commands_init(restore_report_t *report, const u8 info[DEVICE_INFO_SIZE])
@@ -328,10 +422,14 @@ void commands_handle(const u8 *data, int length)
 {
 	switch (data[0]) {
 	case OP_TIME_SYNC:        set_time(data, length); break;
-	case OP_USER_INFO:        weather_receive_user_info(data, length); break;
+	case OP_USER_INFO:
+		weather_receive_user_info(data, length);
+		profile_receive(data, length);
+		break;
 	case OP_CURRENT_ACTIVITY: reply_current_activity(); break;
 	case OP_FIND_WATCH:       screens_find_watch(length > 1 && data[1] == 1); break;
 	case OP_MOVE_REMINDER:    schedule_set_move(data, length); break;
+	case OP_SLEEP_WINDOW:     history_set_sleep_window(data, length); break;
 	case OP_ALARM:            schedule_set_alarm(data, length); break;
 	case OP_ALARM_LABEL:      schedule_set_alarm_label(data, length); break;
 	case OP_RAISE_TO_WAKE:    schedule_set_raise(data, length); break;
@@ -345,11 +443,14 @@ void commands_handle(const u8 *data, int length)
 		}
 		break;
 	case OP_DEVICE_INFO:      send_packet(device_info); break;
+	case OP_CAMERA:           screens_camera(length > 1 && data[1] == 1); break;
+	case OP_RESTART:          handle_restart(data, length); break;
+	case OP_DEVICE_NAME:      handle_device_name(data, length); break;
 	case OP_DATA_DAYS:        reply_data_days(); break;
 	case OP_NOTIFICATION:     messages_receive(data, length); break;
 	case OP_HOUR_FORMAT:      screens_set_twelve_hour(length > 1 && data[1] == 1); break;
 	case OP_WEATHER:          weather_receive(data, length); break;
-	case OP_DAY_HISTORY:      reply_day_history(); break;
+	case OP_DAY_HISTORY:      start_day_history(data, length); break;
 	case OP_FACE_COLOURS:     set_face_colours(data, length); break;
 	case OP_DISPLAY:          handle_display(data, length); break;
 	case OP_MOTION_SAMPLE:    reply_motion_sample(); break;
@@ -368,6 +469,7 @@ void commands_handle(const u8 *data, int length)
 		}
 		break;  // other stock commands: quietly ignored
 	}
+	settings_remember(data, length);
 }
 
 void commands_link_changed(int now_connected)
@@ -384,6 +486,7 @@ void commands_link_changed(int now_connected)
 	if (!connected) {
 		maintenance_stop();
 		live_readings = 0;
+		sending_history = 0;
 		if (streaming_heart) {
 			streaming_heart = 0;
 			heart_stop();
@@ -415,6 +518,18 @@ int commands_music_key(enum music_key key)
 	return connected && send_packet(packet);
 }
 
+int commands_camera_shutter(void)
+{
+	u8 packet[PACKET_SIZE] = {OP_BUTTON_EVENT, 2};
+	return connected && send_packet(packet);
+}
+
+int commands_camera_closed(void)
+{
+	u8 packet[PACKET_SIZE] = {OP_BUTTON_EVENT, 3};
+	return connected && send_packet(packet);
+}
+
 int commands_reject_call(void)
 {
 	u8 packet[PACKET_SIZE] = {OP_REJECT_CALL};
@@ -432,6 +547,7 @@ void commands_poll(void)
 		if (live_readings) {
 			send_live_reading();
 		}
+		send_day_history();
 	}
 	maintenance_poll_reboot();
 	check_phone_lost();

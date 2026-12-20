@@ -9,6 +9,27 @@ import org.junit.Test
 class WatchCommandsTest {
 
     @Test
+    fun deviceNameAsTheVendorAppSendsIt() {
+        // The watch answers its name in the same shape: 2C 1D 00 4B 57 31 38 = "KW18".
+        assertEquals("2C 1D 00 4B 57 31 38" + " 00".repeat(13), WatchCommands.deviceName("KW18").toHex())
+    }
+
+    @Test
+    fun deviceNameKeepsPrintableAsciiUpTo13Characters() {
+        assertEquals("Caf watch", WatchCommands.cleanDeviceName("  Café watch "))
+        assertEquals("ABCDEFGHIJKLM", WatchCommands.cleanDeviceName("ABCDEFGHIJKLMNOP"))
+        assertEquals("KW18", WatchCommands.cleanDeviceName("😀"))
+    }
+
+    @Test
+    fun restartClearDataAndCamera() {
+        assertEquals("0E 01" + " 00".repeat(18), WatchCommands.restart().toHex())
+        assertEquals("0E 02" + " 00".repeat(18), WatchCommands.clearData().toHex())
+        assertEquals("07 01" + " 00".repeat(18), WatchCommands.cameraMode(true).toHex())
+        assertEquals("07 00" + " 00".repeat(18), WatchCommands.cameraMode(false).toHex())
+    }
+
+    @Test
     fun timeSyncMatchesCapturedPacket() {
         val now = ZonedDateTime.of(2026, 12, 12, 18, 10, 31, 0, ZoneOffset.UTC)
 

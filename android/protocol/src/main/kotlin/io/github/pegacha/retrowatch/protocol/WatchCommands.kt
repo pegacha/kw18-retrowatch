@@ -7,6 +7,9 @@ import java.time.ZonedDateTime
 /** Builds the packets the phone sends to the watch. Every packet is [PACKET_SIZE] bytes. */
 object WatchCommands {
     const val PACKET_SIZE = 20
+    const val DEFAULT_DEVICE_NAME = "KW18"
+    const val DEVICE_NAME_MAX_LENGTH = 13
+    private const val DEVICE_NAME_MARK = 0x1D
     private const val CHUNK_PAYLOAD_SIZE = 16
     private const val MAX_NOTIFICATION_BYTES = 255
     private const val MAX_CITY_BYTES = 17
@@ -37,6 +40,32 @@ object WatchCommands {
     fun requestDayHistory(daysAgo: Int): ByteArray = packet(Opcode.DAY_HISTORY, daysAgo)
 
     fun findWatch(enabled: Boolean): ByteArray = packet(Opcode.FIND_WATCH, if (enabled) 1 else 0)
+
+    /** Opens or closes the watch's camera screen; a press there asks the app for a photo. */
+    fun cameraMode(open: Boolean): ByteArray = packet(Opcode.CAMERA_MODE, open.toBit())
+
+    /** Restarts the watch. */
+    fun restart(): ByteArray = packet(Opcode.RESTART, 1)
+
+    /** Wipes the watch's settings, messages and history, then restarts it. */
+    fun clearData(): ByteArray = packet(Opcode.RESTART, 2)
+
+    /**
+     * The name the watch advertises: `2C 1D 00 name`, printable ASCII, up to
+     * [DEVICE_NAME_MAX_LENGTH] characters, as the vendor app sends it. Anything else in
+     * [name] is dropped; an empty name becomes [DEFAULT_DEVICE_NAME].
+     */
+    fun deviceName(name: String): ByteArray {
+        val packet = ByteArray(PACKET_SIZE)
+        packet[0] = Opcode.DEVICE_NAME.code.toByte()
+        packet[1] = DEVICE_NAME_MARK.toByte()
+        cleanDeviceName(name).encodeToByteArray().copyInto(packet, destinationOffset = 3)
+        return packet
+    }
+
+    /** [name] as the watch will take it. */
+    fun cleanDeviceName(name: String): String =
+        name.filter { it in ' '..'~' }.trim().take(DEVICE_NAME_MAX_LENGTH).ifEmpty { DEFAULT_DEVICE_NAME }
 
     /** Age, sex, height, weight and step goal. Units are always metric and °C. */
     fun userProfile(profile: UserProfile): ByteArray {

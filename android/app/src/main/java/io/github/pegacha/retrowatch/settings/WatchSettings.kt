@@ -20,6 +20,8 @@ data class ScheduledSwitch(val enabled: Boolean, val window: TimeWindow)
 
 /** Everything the app can set on the watch. Defaults follow the vendor app's. */
 data class WatchSettings(
+    /** The name the watch advertises; printable ASCII, up to 13 characters. */
+    val watchName: String = WatchCommands.DEFAULT_DEVICE_NAME,
     val twelveHourClock: Boolean = false,
     /** How long the screen stays lit after a press or touch. */
     val screenOnSeconds: Int = DEFAULT_SCREEN_ON_SECONDS,
@@ -63,6 +65,7 @@ data class WatchSettings(
      * RetroWatch knows; the stock firmware must not get them.
      */
     fun toPackets(retroWatch: Boolean): List<ByteArray> = buildList {
+        add(WatchCommands.deviceName(watchName))
         add(WatchCommands.hourFormat(twelveHourClock))
         add(WatchCommands.screenOnTime(screenOnSeconds))
         add(WatchCommands.language(language))

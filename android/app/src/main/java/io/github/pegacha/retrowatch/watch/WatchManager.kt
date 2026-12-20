@@ -149,6 +149,14 @@ class WatchManager(
 
     fun findWatch(enabled: Boolean) = send(listOf(WatchCommands.findWatch(enabled)))
 
+    /** Opens or closes the watch's camera screen; its button then asks for photos. */
+    fun setCameraMode(open: Boolean) = send(listOf(WatchCommands.cameraMode(open)))
+
+    fun restartWatch() = send(listOf(WatchCommands.restart()))
+
+    /** Wipes the watch's settings, messages and history; it restarts, and the app sets it up again. */
+    fun clearWatchData() = send(listOf(WatchCommands.clearData()))
+
     fun refreshActivity() = send(listOf(WatchCommands.requestCurrentActivity()))
 
     fun refreshBattery() {

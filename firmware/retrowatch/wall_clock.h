@@ -29,4 +29,8 @@ u32 wall_clock_seconds(void);
 // Seconds since start-up, whether the clock is set or not.
 u32 wall_clock_uptime(void);
 
+// Milliseconds since start-up; wraps after 49 days. Setting the clock
+// doesn't move it.
+u32 wall_clock_uptime_ms(void);
+
 void wall_clock_split(u32 local_seconds, wall_time_t *out);

@@ -9,6 +9,7 @@
 #include "power.h"
 
 #include "activity.h"
+#include "bluetooth.h"
 #include "board.h"
 #include "inputs.h"
 #include "maintenance.h"
@@ -60,6 +61,22 @@ int screens_awake(void) { return screen; }
 int motor_running(void) { return motor; }
 int inputs_settling(void) { return settling; }
 int heart_running(void) { return 0; }
+void heart_stop(void) {}
+
+static int linked = 0, radio_on = 1;
+static int slept_off;
+static u32 off_wakeup_tick;
+static int off_sources;
+int bluetooth_connected(void) { return linked; }
+void bluetooth_set_radio(int on) { radio_on = on; }
+
+int cpu_sleep_wakeup(int mode, int sources, u32 wakeup_tick)
+{
+	++slept_off;
+	off_sources = sources;
+	off_wakeup_tick = wakeup_tick;
+	return 0;
+}
 u32 activity_next_read(void) { return now + 400 * TICKS_PER_MS; }
 
 // ---------------------------------------------------------------------------
@@ -161,6 +178,28 @@ int main(void)
 	check(wakeup_source == PM_WAKEUP_CORE, "sleeping: GPIO wake-up chosen");
 	check(app_wakeup_on && app_wakeup_tick == now + 400 * TICKS_PER_MS,
 	      "sleeping: wakes for the next accelerometer read");
+
+	// Switched off: Bluetooth off, then the chip sleeps 2 s at a time, once the
+	// link has ended and while no input needs timing.
+	start(RESTORE_KEPT);
+	linked = 1;
+	power_switch_off();
+	check(power_is_off() && !radio_on, "switched off: the radio goes off");
+	slept_off = 0;
+	power_poll();
+	check(slept_off == 0, "switched off: no sleep until the link has ended");
+	linked = 0;
+	settling = 1;
+	power_poll();
+	check(slept_off == 0, "switched off: awake while the button is held, to time the hold");
+	settling = 0;
+	power_poll();
+	check(slept_off == 1 && off_wakeup_tick == now + 2000 * TICKS_PER_MS,
+	      "switched off: sleeps for 2 s, inside the watchdog's 3 s");
+	check(off_sources == (PM_WAKEUP_CORE | PM_WAKEUP_TIMER), "switched off: the pins or the timer wake it");
+	check(suspend_mask == SUSPEND_DISABLE, "switched off: Bluetooth's own sleep stays out of it");
+	power_switch_on();
+	check(!power_is_off() && radio_on, "switched on: the radio comes back");
 
 	if (failures) {
 		printf("test_power: %d FAILED\n", failures);

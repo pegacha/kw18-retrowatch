@@ -1,18 +1,30 @@
 // What the watch shows, and what the button and touch key do.
 //
-// Screens, in the order a button press steps through them:
-//   clock    the face (face.h): time, date, steps, weather, link, battery;
-//   heart    a heart rate measurement, started by arriving here (heart.h);
-//   message  the latest phone notification; touch turns the page, and on a
-//            call a 3 s hold rejects it;
-//   music    the phone's music: touch plays or pauses, a 3 s hold skips;
-//   find     find the phone: touch rings it, touch again stops it;
-//   info     version, restore state, update gate, link, inputs, battery
-//            and the step sensor.
+// Screens, in the order a button press steps through them. A 3 s hold, or
+// the touch key, is each screen's action:
+//   clock     the face (face.h): time, date, steps, weather, link, battery;
+//   activity  today's steps, distance, kcal and the step goal (profile.h);
+//   sleep     last night: total, deep, light (history.h);
+//   heart     a heart rate measurement, started by arriving here, or a hold
+//             (heart.h);
+//   message   how many messages are kept and the newest; a hold opens the
+//             reader (a press turns the page, then goes to the next older
+//             message; a hold closes it). On a call, a hold rejects it;
+//   music     the phone's music: a hold plays or pauses, touch skips;
+//   find      find the phone: a hold rings it, a hold again stops it;
+//   stopwatch a hold starts, stops, then resets it (stopwatch.h);
+//   power     a hold opens a menu, switch off or restart: a press moves,
+//             a hold does it. Switched off (power.h), a 3 s hold or the
+//             charger switches it on again;
+//   info      version, restore state, update gate, link, inputs, battery
+//             and the step sensor.
 //
 // Any input lights the screen for 10 s, or as the app sets it; being put on the charger first shows
-// a lightning bolt over the whole screen for 3 s. Holding the button 10 s
-// goes back to the previous firmware, or restarts the watch.
+// a lightning bolt over the whole screen for 3 s. Battery low is said once
+// at 10 %; a minute at 0 % switches the watch off. The day's step goal is
+// celebrated once. The app's camera screen (opcode 0x07) takes over until
+// closed: a press takes a photo. Holding the button 10 s goes back to the
+// previous firmware, or restarts the watch.
 #pragma once
 
 #include "restore.h"
@@ -44,6 +56,9 @@ void screens_set_lit_seconds(int seconds);
 
 // Raise to wake: lights the screen, as a press would.
 void screens_wake(void);
+
+// The app opens (1) or closes (0) its camera screen (opcode 0x07).
+void screens_camera(int open);
 
 // Runs the display's whole set-up again, then redraws: a test for a blank
 // screen (command 71 01).

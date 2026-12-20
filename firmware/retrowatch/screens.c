@@ -10,13 +10,16 @@
 #include "face.h"
 #include "face_builtin.h"
 #include "heart.h"
+#include "history.h"
 #include "inputs.h"
 #include "lcd.h"
 #include "messages.h"
 #include "motor.h"
 #include "power.h"
+#include "profile.h"
 #include "schedule.h"
 #include "stack/ble/ble.h"
+#include "stopwatch.h"
 #include "update_gate.h"
 #include "update_progress.h"
 #include "version.h"
@@ -29,6 +32,9 @@
 #define LIT_MAX_S       30
 #define CHARGING_SHOWN_US 3000000  // the bolt, after being put on the charger
 #define REMINDER_SHOWN_US 6000000  // a reminder, or the phone lost
+#define BATTERY_SHOWN_US  3000000  // battery low, or empty before switching off
+#define LOW_BATTERY_PERCENT 10     // warned once on the way down, as the stock firmware's screen 38
+#define EMPTY_FOR_US      60000000 // at 0 % this long off the charger: switched off
 #define DRAW_EVERY_US   100000
 
 #define BACKGROUND      LCD_BLACK
@@ -60,18 +66,38 @@
 
 // The app's notification type for a phone call (NotificationType.CALL).
 #define MESSAGE_TYPE_CALL 1
+#define CALL_REJECT_S     60
 
 #define MAX_FIELDS      8   // the info screen's lines, the most any screen uses
 #define MAX_FIELD_TEXT  27
 
+// What a field shows now: a fingerprint of its text and its length, enough
+// to tell a change and to cover the old text, in much less RAM than a copy.
+typedef struct {
+	u32 hash;   // 0: nothing drawn yet
+	u8 length;
+} field_t;
+
 enum screen {
 	SCREEN_CLOCK = 0,
+	SCREEN_ACTIVITY,
+	SCREEN_SLEEP,
 	SCREEN_HEART,
 	SCREEN_MESSAGE,
 	SCREEN_MUSIC,
 	SCREEN_FIND_PHONE,
+	SCREEN_STOPWATCH,
+	SCREEN_POWER,
 	SCREEN_INFO,
 	SCREEN_COUNT,
+};
+
+// The power screen's menu, once a hold has opened it.
+enum power_choice {
+	POWER_NO_MENU = -1,
+	POWER_SWITCH_OFF,
+	POWER_RESTART,
+	POWER_CHOICES,
 };
 
 static restore_report_t *restore_report;
@@ -101,15 +127,30 @@ static int find_wanted;
 static int find_changed;
 static int twelve_hour;
 static int message_page;
+static int reading;           // the message reader is open
+static int reading_index;     // which message, back from the newest
+static enum power_choice power_choice = POWER_NO_MENU;
+static int camera_open;       // the app's camera screen (opcode 0x07)
+static int camera_wanted = -1;
+static int photos_taken;
+static int low_battery_warned;
+static int empty_seen;
+static u32 empty_since;
+static int switch_off_after_overlay;
+static u32 goal_day = 0xFFFFFFFF;
+static int goal_done;
+static int call_came;          // a call came in: a hold rejects it for a while
+static u32 call_came_at;
 static int background_changed;
 static int display_setup_wanted;
 static int updating;
 static int update_result_shown;
 static u32 update_result_since;
 static int update_bar_drawn;
-static char shown[MAX_FIELDS][MAX_FIELD_TEXT + 1];
+static field_t shown[MAX_FIELDS];
 
 static void update_find(void);
+static int on_a_call(void);
 
 // ---------------------------------------------------------------------------
 // Small text helpers: no printf in this firmware.
@@ -149,29 +190,38 @@ static char *add_number(char *out, u32 value)
 // ---------------------------------------------------------------------------
 // Drawing.
 
+// FNV-1a: never 0 in practice, so a cleared field always redraws.
+static u32 text_hash(const char *text, int length)
+{
+	u32 hash = 2166136261u;
+	for (int i = 0; i < length; ++i) {
+		hash = (hash ^ (u8)text[i]) * 16777619u;
+	}
+	return hash;
+}
+
 // Draws text in field `slot` if it differs from what's there. A shorter text
 // is padded with spaces so the old one is fully covered.
 static void draw_field(int slot, int x, int y, const char *text, u16 colour, int scale)
 {
-	char padded[MAX_FIELD_TEXT + 1];
 	int length = 0;
 	while (text[length] && length < MAX_FIELD_TEXT) {
-		padded[length] = text[length];
 		++length;
 	}
-	int old_length = 0;
-	while (shown[slot][old_length]) {
-		++old_length;
+	u32 hash = text_hash(text, length);
+	if (hash == shown[slot].hash && length == shown[slot].length) {
+		return;
 	}
-	while (length < old_length) {
-		padded[length++] = ' ';
+	char padded[MAX_FIELD_TEXT + 1];
+	memcpy(padded, text, length);
+	int padded_length = length;
+	while (padded_length < shown[slot].length) {
+		padded[padded_length++] = ' ';
 	}
-	padded[length] = 0;
-
-	if (memcmp(padded, shown[slot], length + 1) != 0) {
-		lcd_draw_text(x, y, padded, colour, BACKGROUND, scale);
-		memcpy(shown[slot], padded, length + 1);
-	}
+	padded[padded_length] = 0;
+	lcd_draw_text(x, y, padded, colour, BACKGROUND, scale);
+	shown[slot].hash = hash;
+	shown[slot].length = length;
 }
 
 static void clear_screen(void)
@@ -199,7 +249,7 @@ static void face_values(face_values_t *values)
 	values->second = now.second;
 	values->month = now.month;
 	values->day = now.day;
-	values->steps = activity_steps_today();
+	values->steps = history_steps_today();
 	values->battery = battery_percent();
 	values->bluetooth = bluetooth_connected();
 	values->charging = inputs_charging();
@@ -257,12 +307,49 @@ static int count_pages(const char *text)
 	return lines == 0 ? 1 : (lines + MESSAGE_ROWS - 1) / MESSAGE_ROWS;
 }
 
+// "HH:MM", in the hour format the app set.
+static char *add_clock_time(char *out, u32 local_seconds)
+{
+	wall_time_t time;
+	wall_clock_split(local_seconds, &time);
+	int hour = time.hour;
+	if (twelve_hour) {
+		hour = hour % 12 == 0 ? 12 : hour % 12;
+	}
+	out = add_two_digits(out, hour);
+	out = add_text(out, ":");
+	return add_two_digits(out, time.minute);
+}
+
+// The messages screen: how many, and the newest; a hold opens the reader.
+static void draw_message_list(void)
+{
+	char text[MAX_FIELD_TEXT + 1];
+	draw_field(0, 4, 4, "MESSAGES", ACCENT, 2);
+	const message_t *message = messages_get(0);
+	if (!message) {
+		draw_field(1, 4, MESSAGE_TOP, "NONE YET", TEXT, 2);
+		return;
+	}
+	char *end = add_number(text, messages_count());
+	add_text(end, " KEPT");
+	draw_field(1, LCD_WIDTH - 8 * LCD_CHAR_WIDTH - 4, 8, text, DIM, 1);
+	end = add_text(text, messages_type_name(message->type));
+	if (message->time) {
+		end = add_text(end, " ");
+		add_clock_time(end, message->time);
+	}
+	draw_field(2, 4, MESSAGE_TOP, text, TEXT, 2);
+	draw_field(3, 4, 62, on_a_call() ? "HOLD: REJECT CALL" : "HOLD: READ", DIM, 1);
+}
+
+// The reader: one message a page at a time, the newest first.
 static void draw_message(void)
 {
-	const message_t *message = messages_latest();
+	const message_t *message = messages_get(reading_index);
 	if (!message) {
-		draw_field(0, 4, 4, "MESSAGES", ACCENT, 2);
-		draw_field(2, 4, MESSAGE_TOP, "NONE YET", TEXT, 2);
+		reading = 0;
+		draw_message_list();
 		return;
 	}
 
@@ -341,7 +428,7 @@ static void draw_info(void)
 	draw_info_line(5, line);
 
 	end = add_text(line, "STEPS ");
-	end = add_number(end, activity_steps_today());
+	end = add_number(end, history_steps_today());
 	add_text(end, activity_sensor_working() ? "  SENSOR OK" : "  NO SENSOR");
 	draw_info_line(6, line);
 
@@ -413,16 +500,135 @@ static void draw_find_phone(void)
 	draw_field(2, 4, 54, phone_ringing ? "TOUCH: STOP" : "", DIM, 2);
 }
 
+// "4.2 KM" from metres, one decimal.
+static char *add_distance(char *out, u32 metres)
+{
+	out = add_number(out, metres / 1000);
+	out = add_text(out, ".");
+	out = add_number(out, metres % 1000 / 100);
+	return add_text(out, " KM");
+}
+
+// "7H 05M"
+static char *add_duration(char *out, u32 minutes)
+{
+	out = add_number(out, minutes / 60);
+	out = add_text(out, "H ");
+	out = add_two_digits(out, minutes % 60);
+	return add_text(out, "M");
+}
+
+// Today: steps, distance, energy and how far to the goal.
+static void draw_activity(void)
+{
+	char text[MAX_FIELD_TEXT + 1];
+	u32 steps = history_steps_today();
+	draw_field(0, 4, 4, "STEPS", ACCENT, 2);
+	add_number(text, steps);
+	draw_field(1, 4, 24, text, TEXT, 3);
+	char *end = add_distance(text, profile_distance_m(steps));
+	end = add_text(end, "  ");
+	end = add_number(end, profile_kcal(steps));
+	add_text(end, " KCAL");
+	draw_field(2, 4, 54, text, TEXT, 1);
+	u32 goal = profile_step_goal();
+	end = add_text(text, "GOAL ");
+	end = add_number(end, goal);
+	end = add_text(end, "  ");
+	end = add_number(end, steps >= goal ? 100 : steps * 100 / goal);
+	add_text(end, "%");
+	draw_field(3, 4, 66, text, steps >= goal ? ACCENT : DIM, 1);
+}
+
+// Last night, or the night going on: total, deep and light.
+static void draw_sleep(void)
+{
+	char text[MAX_FIELD_TEXT + 1];
+	sleep_summary_t night;
+	history_last_night(&night);
+	draw_field(0, 4, 4, "SLEEP", ACCENT, 2);
+	if (night.total == 0) {
+		draw_field(1, 4, 30, "NONE YET", TEXT, 2);
+		draw_field(2, 4, 54, "", DIM, 1);
+		draw_field(3, 4, 66, "", DIM, 1);
+		return;
+	}
+	add_duration(text, night.total);
+	draw_field(1, 4, 24, text, TEXT, 3);
+	char *end = add_text(text, "DEEP ");
+	add_duration(end, night.deep);
+	draw_field(2, 4, 54, text, TEXT, 1);
+	end = add_text(text, "LIGHT ");
+	add_duration(end, night.light);
+	draw_field(3, 4, 66, text, DIM, 1);
+}
+
+// MM:SS.t, and what a hold does next.
+static void draw_stopwatch(void)
+{
+	char text[MAX_FIELD_TEXT + 1];
+	u32 ms = stopwatch_elapsed_ms(wall_clock_uptime_ms());
+	draw_field(0, 4, 4, "STOPWATCH", ACCENT, 2);
+	char *end = add_two_digits(text, ms / 60000);
+	end = add_text(end, ":");
+	end = add_two_digits(end, ms / 1000 % 60);
+	end = add_text(end, ".");
+	add_number(end, ms / 100 % 10);
+	draw_field(1, centred(7, 3), 28, text, TEXT, 3);
+	const char *next = "HOLD: START";
+	if (stopwatch_state() == STOPWATCH_RUNNING) {
+		next = "HOLD: STOP";
+	} else if (stopwatch_state() == STOPWATCH_STOPPED) {
+		next = "HOLD: RESET";
+	}
+	draw_field(2, 4, 62, next, DIM, 1);
+}
+
+// A hold opens the menu: a press moves between its choices, a hold does it.
+static void draw_power(void)
+{
+	draw_field(0, 4, 4, "POWER", ACCENT, 2);
+	if (power_choice == POWER_NO_MENU) {
+		draw_field(1, 4, 30, "HOLD: OPTIONS", TEXT, 2);
+		draw_field(2, 4, 50, "", TEXT, 2);
+		draw_field(3, 4, 70, "", DIM, 1);
+		return;
+	}
+	draw_field(1, 4, 28, power_choice == POWER_SWITCH_OFF ? "> SWITCH OFF" : "  SWITCH OFF", TEXT, 2);
+	draw_field(2, 4, 46, power_choice == POWER_RESTART ? "> RESTART" : "  RESTART", TEXT, 2);
+	draw_field(3, 4, 70, "PRESS: NEXT  HOLD: DO IT", DIM, 1);
+}
+
+// The app's camera: a press takes a photo, a hold closes it.
+static void draw_camera(void)
+{
+	char text[MAX_FIELD_TEXT + 1];
+	draw_field(0, 4, 4, "CAMERA", ACCENT, 2);
+	draw_field(1, 4, 30, "PRESS: PHOTO", TEXT, 2);
+	char *end = add_text(text, "PHOTOS ");
+	add_number(end, photos_taken);
+	draw_field(2, 4, 54, photos_taken ? text : "", DIM, 1);
+	draw_field(3, 4, 66, "HOLD: CLOSE", DIM, 1);
+}
+
 // Draws what changed on the current screen; everything after a clear.
 static void draw_current(int everything)
 {
+	if (camera_open) {
+		draw_camera();
+		return;
+	}
 	switch (current) {
+	case SCREEN_ACTIVITY:   draw_activity(); break;
+	case SCREEN_SLEEP:      draw_sleep(); break;
 	case SCREEN_HEART:      draw_heart(); break;
-	case SCREEN_MESSAGE:    draw_message(); break;
+	case SCREEN_MESSAGE:    reading ? draw_message() : draw_message_list(); break;
 	case SCREEN_MUSIC:      draw_music(); break;
 	case SCREEN_FIND_PHONE: draw_find_phone(); break;
+	case SCREEN_STOPWATCH:  draw_stopwatch(); break;
+	case SCREEN_POWER:      draw_power(); break;
 	case SCREEN_INFO:       draw_info(); break;
-	default:             draw_clock(everything); break;
+	default:                draw_clock(everything); break;
 	}
 }
 
@@ -713,46 +919,156 @@ static void stop_phone_ringing(void)
 	}
 }
 
+// A call rings for about 15 s; it can be rejected for a minute after it came.
 static int on_a_call(void)
 {
-	const message_t *message = messages_latest();
-	return current == SCREEN_MESSAGE && message && message->type == MESSAGE_TYPE_CALL;
+	return current == SCREEN_MESSAGE && !reading && call_came
+	       && wall_clock_uptime() - call_came_at < CALL_REJECT_S;
 }
 
-// A touch or a 3 s hold on the screens that act on the phone. Returns 1 if
-// it did something.
-static int handle_phone_keys(enum input_event event)
+static void leave_modes(void)
 {
-	if (event == INPUT_TOUCH && current == SCREEN_FIND_PHONE) {
+	reading = 0;
+	message_page = 0;
+	power_choice = POWER_NO_MENU;
+}
+
+// Switched off: the motor and the screen off and the panel asleep; a 3 s
+// hold or the charger switches it on again (power.h).
+static void switch_off(void)
+{
+	finding = 0;
+	ringing = 0;
+	overlay_shown = 0;
+	camera_open = 0;
+	leave_modes();
+	stop_phone_ringing();
+	motor_stop();
+	lit = 0;
+	lcd_backlight(0);
+	lcd_sleep();
+	power_switch_off();
+}
+
+static void switch_on(void)
+{
+	power_switch_on();
+	lcd_init(LCD_PANEL_TYPE9);
+	empty_seen = 0;
+	show(SCREEN_CLOCK);
+}
+
+static void next_message_page(void)
+{
+	const message_t *message = messages_get(reading_index);
+	if (message && ++message_page < count_pages(message->text)) {
+		return;
+	}
+	message_page = 0;
+	if (++reading_index >= messages_count()) {
+		reading = 0;  // past the oldest: back to the list
+	}
+}
+
+// What a hold or a touch does on each screen, and a press inside the reader
+// or the power menu. Returns 1 if it did something.
+static int handle_screen_action(enum input_event event)
+{
+	int act = event == INPUT_HOLD || event == INPUT_TOUCH;
+	if (reading) {
+		if (event == INPUT_HOLD) {
+			leave_modes();
+		} else {
+			next_message_page();
+		}
+		show(current);
+		return 1;
+	}
+	if (power_choice != POWER_NO_MENU) {
+		if (event != INPUT_HOLD) {
+			power_choice = (power_choice + 1) % POWER_CHOICES;
+			show(current);
+		} else if (power_choice == POWER_SWITCH_OFF) {
+			switch_off();
+		} else {
+			lcd_draw_text(centred(10, 2), 32, "RESTARTING", ACCENT, BACKGROUND, 2);
+			start_reboot();
+		}
+		return 1;
+	}
+	if (!act) {
+		return 0;
+	}
+	switch (current) {
+	case SCREEN_MESSAGE:
+		if (on_a_call() && event == INPUT_HOLD) {
+			commands_reject_call();
+			motor_stop();
+			call_came = 0;
+		} else if (messages_count() > 0) {
+			reading = 1;
+			reading_index = 0;
+			message_page = 0;
+		}
+		show(current);
+		return 1;
+	case SCREEN_MUSIC:
+		if (event == INPUT_HOLD) {
+			if (commands_music_key(music_toggle)) {
+				music_toggle = music_toggle == MUSIC_PAUSE ? MUSIC_PLAY : MUSIC_PAUSE;
+			}
+		} else {
+			commands_music_key(MUSIC_NEXT);
+		}
+		return 1;
+	case SCREEN_FIND_PHONE:
 		if (phone_ringing) {
 			stop_phone_ringing();
 		} else {
 			phone_ringing = commands_find_phone(1);
 		}
 		return 1;
+	case SCREEN_STOPWATCH:
+		stopwatch_next(wall_clock_uptime_ms());
+		return 1;
+	case SCREEN_POWER:
+		power_choice = POWER_SWITCH_OFF;
+		show(current);
+		return 1;
+	case SCREEN_HEART:
+		heart_measure_start();
+		return 1;
+	default:
+		return 0;
 	}
-	if (event == INPUT_TOUCH && current == SCREEN_MUSIC) {
-		if (commands_music_key(music_toggle)) {
-			music_toggle = music_toggle == MUSIC_PAUSE ? MUSIC_PLAY : MUSIC_PAUSE;
+}
+
+// The app's camera screen: a press takes a photo, a hold closes it.
+static void handle_camera(enum input_event event)
+{
+	if (event == INPUT_HOLD) {
+		camera_open = 0;
+		commands_camera_closed();
+		show(current);
+	} else if (event == INPUT_PRESS || event == INPUT_TOUCH) {
+		if (commands_camera_shutter()) {
+			++photos_taken;
 		}
-		return 1;
+		light_up();
+		draw_camera();
 	}
-	if (event == INPUT_HOLD && current == SCREEN_MUSIC) {
-		commands_music_key(MUSIC_NEXT);
-		return 1;
-	}
-	if (event == INPUT_HOLD && on_a_call()) {
-		commands_reject_call();
-		motor_stop();
-		return 1;
-	}
-	return 0;
 }
 
 static void handle_input(enum input_event event)
 {
 	if (event == INPUT_RESTART_HOLD) {
 		go_back_or_restart();
+		return;
+	}
+	if (power_is_off()) {
+		if (event == INPUT_HOLD || (event == INPUT_CHARGER && inputs_charging())) {
+			switch_on();
+		}
 		return;
 	}
 	if (finding || ringing) {
@@ -763,30 +1079,34 @@ static void handle_input(enum input_event event)
 		return;
 	}
 	if (event == INPUT_CHARGER && inputs_charging()) {
+		switch_off_after_overlay = 0;
 		show_overlay(draw_charging, CHARGING_SHOWN_US);
 		return;
 	}
 	if (overlay_shown) {
-		show(current);
+		if (!switch_off_after_overlay) {
+			show(current);
+		}
 		return;
 	}
 	if (!lit) {
 		light_up();
 		return;
 	}
-	if (handle_phone_keys(event)) {
+	if (camera_open) {
+		handle_camera(event);
+		return;
+	}
+	if (handle_screen_action(event)) {
 		light_up();
 		draw_current(0);
 	} else if (event == INPUT_PRESS) {
-		message_page = 0;
+		leave_modes();
 		stop_phone_ringing();
 		if (current + 1 == SCREEN_HEART) {
 			heart_measure_start();
 		}
 		show((current + 1) % SCREEN_COUNT);
-	} else if (event == INPUT_TOUCH && current == SCREEN_MESSAGE) {
-		++message_page;
-		show(current);
 	} else {
 		light_up();
 	}
@@ -803,6 +1123,59 @@ void screens_init(restore_report_t *report)
 	show(SCREEN_CLOCK);
 }
 
+// Battery low: said once on the way down, as the stock firmware's screen
+// 38. Empty: after a minute at 0 % off the charger, switched off.
+static void check_battery(void)
+{
+	int charging = inputs_charging();
+	int percent = battery_percent();
+	if (charging || percent > LOW_BATTERY_PERCENT) {
+		low_battery_warned = 0;
+	} else if (!low_battery_warned && percent > 0 && !finding && !ringing) {
+		low_battery_warned = 1;
+		motor_pattern(MOTOR_TAP);
+		show_text_overlay("BATTERY", "LOW");
+	}
+	if (charging || percent > 0) {
+		empty_seen = 0;
+		return;
+	}
+	if (!empty_seen) {
+		empty_seen = 1;
+		empty_since = clock_time();
+	} else if (clock_time_exceed(empty_since, EMPTY_FOR_US) && !switch_off_after_overlay) {
+		finding = 0;
+		ringing = 0;
+		motor_stop();
+		show_text_overlay("BATTERY", "EMPTY");
+		overlay_us = BATTERY_SHOWN_US;
+		switch_off_after_overlay = 1;
+	}
+}
+
+// The day's step goal reached: said once, as the stock firmware's screen 37.
+// Not when the count was already past it when the clock was set.
+static void check_goal(void)
+{
+	if (!wall_clock_is_set()) {
+		return;
+	}
+	u32 day = wall_clock_seconds() / 86400;
+	int reached = history_steps_today() >= profile_step_goal();
+	if (day != goal_day) {
+		goal_day = day;
+		goal_done = reached;
+		return;
+	}
+	if (reached && !goal_done) {
+		goal_done = 1;
+		if (!finding && !ringing && !quiet_now()) {
+			motor_pattern(MOTOR_MOVE);
+			show_text_overlay("STEP GOAL", "DONE!");
+		}
+	}
+}
+
 void screens_poll(void)
 {
 	enum input_event event = inputs_poll();
@@ -814,6 +1187,17 @@ void screens_poll(void)
 	}
 	if (event != INPUT_NONE) {
 		handle_input(event);
+	}
+	if (power_is_off()) {
+		return;
+	}
+	check_battery();
+	check_goal();
+	if (camera_wanted >= 0) {
+		camera_open = camera_wanted;
+		camera_wanted = -1;
+		photos_taken = 0;
+		show(current);
 	}
 
 	if (display_setup_wanted) {
@@ -857,8 +1241,11 @@ void screens_poll(void)
 	if (messages_take_new() && !ringing && !quiet_now()) {
 		finding = 0;
 		message_page = 0;
-		const message_t *message = messages_latest();
+		leave_modes();
+		const message_t *message = messages_get(0);
 		if (message && message->type == MESSAGE_TYPE_CALL) {
+			call_came = 1;
+			call_came_at = wall_clock_uptime();
 			motor_pattern(MOTOR_CALL);
 		} else {
 			motor_pattern(MOTOR_TAP);
@@ -868,6 +1255,11 @@ void screens_poll(void)
 
 	if (overlay_shown && clock_time_exceed(overlay_since, overlay_us)) {
 		overlay_shown = 0;
+		if (switch_off_after_overlay) {
+			switch_off_after_overlay = 0;
+			switch_off();
+			return;
+		}
 		clear_screen();
 		draw_current(1);
 	}
@@ -887,6 +1279,11 @@ void screens_poll(void)
 	if (lit && !finding && !ringing && clock_time_exceed(lit_since, lit_ms * 1000)) {
 		lit = 0;
 		lcd_backlight(0);
+		if (reading || power_choice != POWER_NO_MENU) {
+			leave_modes();
+			clear_screen();
+			draw_current(1);
+		}
 	}
 	if (lit && !finding && !ringing && !overlay_shown && clock_time_exceed(last_draw, DRAW_EVERY_US)) {
 		last_draw = clock_time();
@@ -964,6 +1361,11 @@ void screens_set_lit_seconds(int seconds)
 void screens_wake(void)
 {
 	wake_wanted = 1;
+}
+
+void screens_camera(int open)
+{
+	camera_wanted = open;
 }
 
 int screens_awake(void)

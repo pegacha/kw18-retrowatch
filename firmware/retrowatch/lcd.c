@@ -352,6 +352,16 @@ void lcd_init(enum lcd_panel panel)
 	}
 }
 
+// Display off (28), then sleep in (10): the panel's own low-power state.
+// lcd_init() wakes it with its reset.
+void lcd_sleep(void)
+{
+	begin();
+	command(0x28);
+	command(0x10);
+	end();
+}
+
 void lcd_backlight(int on)
 {
 	gpio_write(PIN_LCD_BACKLIGHT, on ? 1 : 0);

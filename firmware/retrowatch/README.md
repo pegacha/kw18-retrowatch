@@ -7,8 +7,9 @@ device-info reply. The stock firmware reports 2806. Our images report
 something below 100: the dumper 1, RetroWatch `FIRMWARE_VERSION` from
 `version.h`. Features only RetroWatch has are offered only while it runs.
 
-What it does so far (version 27, kept on the watch since 2026-12-18; 11,
-13, 15 and 17 to 26 ran there before it, 22 and 25 kept):
+What it does so far (version 30, not yet on the watch; 27 is kept there
+since 2026-12-18, 28 ran on trial; 11, 13, 15 and 17 to 26 ran before it, 22
+and 25 kept):
 
 - the display: the 160 × 80 pixels the stock firmware uses, a 10 ms pulse
   on its reset line, then the init tables copied from the stock firmware,
@@ -71,11 +72,43 @@ What it does so far (version 27, kept on the watch since 2026-12-18; 11,
   beats) over the 30 s, and a pulse that doesn't repeat well enough gives no
   reading. On a resting wrist it read 70-76 where a hand count gave about 81;
   a cheap sensor.
+- from 30, what the stock firmware did that was still missing:
+  - **saved data**, in flash at `0x78000`-`0x7FFFF`, where the stock
+    firmware kept its own settings and logs (it is only a backup now: going
+    back means rewriting the whole flash). Three rings of records
+    (`records.c`), each record's header written last, so a power cut leaves
+    the last good one: the app's **settings**, kept as the newest packet of
+    each kind and replayed through the command handler at start-up
+    (`settings.c`); the **messages**, the newest 15 readable again
+    (`messages.c`); and the **history** (`history.c`), one record a day of
+    96 fifteen-minute slots: steps, a sleep state for each minute, the
+    heart rate. A restart loses at most the slot under way, and today's
+    steps come back once the app sets the clock;
+  - the stock **history** commands answered: `03` today's steps, distance,
+    kcal and last night's sleep; `0F` the days that hold history; `24` a
+    day's slots, as the stock firmware sends them;
+  - **distance and calories** (`profile.c`): the stride as 0.415 × the
+    height, 0.75 kcal per kg per km (the stock firmware's own sum isn't
+    traced well enough to copy);
+  - **sleep**, inside the app's sleep window (`09`; 21:00-09:00 until it
+    says): each minute awake, restless, light, or deep after 10 still
+    minutes, from the steps and a movement count. A watch lying still in
+    the window counts as asleep; the thresholds are first guesses;
+  - new screens: **activity** (steps, distance, kcal, the goal),
+    **sleep**, the **message reader**, a **stopwatch**, **power** (switch
+    off, restart); the **step goal** celebrated once a day; **battery low**
+    at 10 %, and switched off after a minute at 0 %;
+  - **switching off** (`power.c`): Bluetooth off, the panel asleep, the chip
+    asleep 2 s at a time (inside the watchdog's 3 s). Nothing restarts, so
+    the clock keeps going; a 3 s hold or the charger switches it on again;
+  - the app's **camera remote** (`07`): a press takes a photo (`06 02`), a
+    hold closes it (`06 03`); **restart** and **clear data** (`0E 01`,
+    `0E 02`); the watch's **name** (`2C`), which it advertises (its GATT name
+    stays KW18).
 
-What it keeps in RAM only, so a restart loses it: today's steps, the
-weather, the face's colours, messages, alarms and the other schedules. The
-app sends the colours, the weather and its settings again when it
-connects.
+From 30 a restart keeps the settings, the weather, the messages and the
+history (above); the clock and the slot under way are lost until the app
+connects. Up to 29 all of it was in RAM only.
 
 | File | What |
 |---|---|
@@ -86,7 +119,10 @@ connects.
 | `face.c` | checks and draws a face file; `face_builtin.c` is the built-in one, generated |
 | `lcd.c` | the display: init tables, rectangles, 1-bit and RGB332 pictures, text |
 | `commands.c` | the phone's commands |
-| `accel.c`, `pedometer.c`, `activity.c` | the accelerometer, the step counter, today's steps |
+| `records.c`, `records_flash.c` | records kept in flash, in rings of sectors inside the data area |
+| `settings.c`, `history.c`, `profile.c` | the app's settings kept across restarts; the day's slots and sleep; height, weight, goal, distance and kcal |
+| `stopwatch.c` | the stopwatch |
+| `accel.c`, `pedometer.c`, `activity.c` | the accelerometer, the step counter, the step and movement counts |
 | `battery.c` | the battery level |
 | `motor.c` | the vibration motor and its patterns |
 | `weather.c` | the weather and temperature unit from the phone |
@@ -122,9 +158,10 @@ GPIO wake bits are set. The info screen shows `SLEEP ON` or `SLEEP OFF`.
 
 | Input | What |
 |---|---|
-| Button press | next screen: face, message, info |
-| Button held 10 s | go back to the previous firmware, or restart if there's nothing to go back to. Releasing earlier than 10 s (after 3 s) does nothing |
-| Touch | next message page |
+| Button press | next screen: face, activity, sleep, heart rate, messages, music, find phone, stopwatch, power, info. In the message reader, the next page; in the power menu, the next choice; on the camera screen, a photo |
+| Button held 3 s | the screen's action (`screens.h`): read the messages, play or pause, ring the phone, start/stop/reset the stopwatch, open the power menu, measure again; in the reader or a menu, leave it or do it. Switched off, it switches the watch on |
+| Button held 10 s | go back to the previous firmware, or restart if there's nothing to go back to |
+| Touch | as a 3 s hold (the KW18's touch key reads nothing, though: see the notes) |
 | Any input during "find my watch" | stops it (screen and motor) |
 
 ## Installing, keeping, going back
@@ -367,16 +404,18 @@ write flash, each with the callers allowed to start it.
 
 ## Commands
 
-The stock opcodes RetroWatch answers: `01` time sync, `02` user info (only
-byte 16, °C or °F), `03` activity (the time and today's steps; distance,
-calories and sleep stay 0), `04` find the watch, `0C` device info, `0F` data
-days (none), `12` notification, `15` hour format, `1D` weather (the "now"
-packet: temperature and icon), `24` day history (empty); from 24 `08` move
-reminder, `0D` alarm, `1B` raise to wake, `1C` alarm label, `21` do not
-disturb, `05` disconnect alert, `27` water reminders, `2A` screen-on time,
-`31` breathing reminders (no reply to any of them, as on the stock
-firmware). It sends `06 01` (find phone), `1F` (reject call) and `33`
-(music keys) to the phone. Other stock
+The stock opcodes RetroWatch answers: `01` time sync, `02` user info (height,
+weight, step goal; byte 16, °C or °F), `03` activity (the time, today's steps,
+distance and kcal, last night's sleep), `04` find the watch, `07` camera
+screen, `09` sleep window, `0C` device info, `0E` restart or clear data, `0F`
+data days, `12` notification, `15` hour format, `1D` weather (the "now"
+packet: temperature and icon), `24` day history (`A4 FF` for a day with
+nothing), `2C` name; from 24 `08` move reminder, `0D` alarm, `1B` raise to
+wake, `1C` alarm label, `21` do not disturb, `05` disconnect alert, `27` water
+reminders, `2A` screen-on time, `31` breathing reminders (no reply to any of
+them, as on the stock firmware). It sends `06 01` (find phone), `06 02` and
+`06 03` (camera shutter, camera closed), `1F` (reject call) and `33` (music
+keys) to the phone. Other stock
 commands are ignored. Like the stock firmware it sends `0B percent
 charging` on its own: once the phone has switched on the reply channel's
 notifications after connecting, and whenever either changes. The standard
@@ -411,7 +450,7 @@ of which is in this repository.
 ```
 make TC32_HOME=… SDK=…      # _build/retrowatch.bin
 make check TC32_HOME=… SDK=…
-make test        # the power-cut tests, the face against the stock frames, the step counter
+make test        # the power-cut tests, the face against the stock frames, the step counter, the saved data
 python3 ../common/pack.py _build/retrowatch.bin retrowatch-update.bin
 ```
 

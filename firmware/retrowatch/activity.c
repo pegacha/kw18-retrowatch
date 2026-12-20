@@ -6,16 +6,14 @@
 #include "drivers.h"
 #include "pedometer.h"
 #include "raise.h"
-#include "wall_clock.h"
 
 // The FIFO holds 32 samples, 0.64 s at 50 a second: read well before it's full.
 #define READ_EVERY_MS 400  // the FIFO holds 640 ms; the sleeping chip wakes for each read
 #define READ_CHUNK 8
-#define SECONDS_PER_DAY 86400
 
 static u32 steps;
-static u32 counted_day;   // the local day the steps belong to, once the clock is set
-static int day_known;
+static u32 movement;
+static int last_size = -1;
 static u32 last_read;
 static int raised;
 static accel_sample_t latest;
@@ -28,19 +26,18 @@ void activity_init(void)
 	last_read = clock_time();
 }
 
-// A new day starts the count again. Before the clock is set, steps count on
-// and become today's when it's set.
-static void check_day(void)
+static int magnitude(int value)
 {
-	if (!wall_clock_is_set()) {
-		return;
+	return value < 0 ? -value : value;
+}
+
+static void count_movement(const accel_sample_t *sample)
+{
+	int size = magnitude(sample->x) + magnitude(sample->y) + magnitude(sample->z);
+	if (last_size >= 0 && magnitude(size - last_size) > ACTIVITY_MOVEMENT_MG) {
+		++movement;
 	}
-	u32 today = wall_clock_seconds() / SECONDS_PER_DAY;
-	if (day_known && today != counted_day) {
-		steps = 0;
-	}
-	counted_day = today;
-	day_known = 1;
+	last_size = size;
 }
 
 void activity_poll(void)
@@ -49,7 +46,6 @@ void activity_poll(void)
 		return;
 	}
 	last_read = clock_time();
-	check_day();
 
 	// A few samples at a time, as the stack is small; at most a full FIFO,
 	// so a chip that always says it has more can't keep the loop going.
@@ -59,6 +55,7 @@ void activity_poll(void)
 		for (int i = 0; i < count; ++i) {
 			steps += pedometer_add(samples[i].x, samples[i].y, samples[i].z);
 			raised |= raise_add(samples[i].x, samples[i].y, samples[i].z);
+			count_movement(&samples[i]);
 		}
 		if (count > 0) {
 			latest = samples[count - 1];
@@ -88,9 +85,14 @@ void activity_latest_sample(s16 out[3])
 	out[2] = latest.z;
 }
 
-u32 activity_steps_today(void)
+u32 activity_steps_total(void)
 {
 	return steps;
+}
+
+u32 activity_movement_total(void)
+{
+	return movement;
 }
 
 int activity_sensor_working(void)

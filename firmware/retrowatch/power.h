@@ -29,3 +29,12 @@ void power_poll(void);
 // 1 if this image sleeps when nothing is going on (it was kept when it
 // started). For the info screen.
 int power_sleeps_when_idle(void);
+
+// Switched off, from the power screen or a flat battery: Bluetooth off, so
+// the phone sees it gone, and the chip asleep, waking every 2 s (inside the
+// watchdog's 3 s) and for the button or the charger, until
+// power_switch_on(). Nothing restarts, so the clock keeps going. The
+// screens switch the display and the motor off (screens.h).
+void power_switch_off(void);
+void power_switch_on(void);
+int power_is_off(void);

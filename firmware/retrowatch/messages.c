@@ -2,9 +2,21 @@
 
 #include "messages.h"
 
+#include "records.h"
+#include "wall_clock.h"
+
 #define HEADER_SEQUENCE      1
 #define FIRST_TEXT_SEQUENCE  4
 #define TEXT_OFFSET          3
+#define PACKET_TEXT_MAX      17
+
+// A message's record: type, length, the time it came (4 bytes), the text.
+#define MAGIC        0x534D5752  // "RWMS"
+#define RECORD_SIZE  256
+#define AT_TYPE      0
+#define AT_LENGTH    1
+#define AT_TIME      2
+#define AT_TEXT      6
 
 // Latin-1 letters U+00C0 to U+00FF without their accents.
 static const char kLatin1Plain[] =
@@ -13,22 +25,31 @@ static const char kLatin1Plain[] =
 	"aaaaaaaceeeeiiii"
 	"dnooooo/ouuuuypy";
 
-static message_t latest;
-static message_t incoming;
+static record_ring_t ring = {MAGIC, MESSAGES_FIRST_SECTOR, RECORD_SIZE, MESSAGES_SECTORS, 0, 0};
+
+// The message coming in: its record, how much text it has, and its id.
+static u32 incoming;
+static u8 incoming_length;
 static u8 incoming_id;
-static int receiving;
-static int has_latest;
 static int is_new;
+static int count;
+
+// The message last read back, and which it is (-1 for none).
+static message_t shown;
+static int shown_index = -1;
 
 // UTF-8 decoding state, kept between packets: a character may be split.
 static u32 code_point;
 static int continuation_left;
 
+// One packet's text, decoded, before it goes to flash.
+static char decoded[PACKET_TEXT_MAX];
+static int decoded_length;
+
 static void append(char c)
 {
-	if (incoming.length < MESSAGE_MAX_TEXT) {
-		incoming.text[incoming.length++] = c;
-		incoming.text[incoming.length] = 0;
+	if (incoming_length + decoded_length < MESSAGE_MAX_TEXT && decoded_length < PACKET_TEXT_MAX) {
+		decoded[decoded_length++] = c;
 	}
 }
 
@@ -69,6 +90,69 @@ static void decode_byte(u8 byte)
 	}
 }
 
+static int count_kept(void)
+{
+	int kept = 0;
+	for (u32 record = ring.newest; record && kept < MESSAGES_KEPT; record = records_older(&ring, record)) {
+		++kept;
+	}
+	return kept;
+}
+
+void messages_init(void)
+{
+	records_open(&ring);
+	count = count_kept();
+	shown_index = -1;
+	incoming = 0;
+}
+
+static __attribute__((noinline)) void start_message(u8 id, u8 type)
+{
+	incoming = records_begin(&ring);
+	incoming_id = id;
+	incoming_length = 0;
+	code_point = 0;
+	continuation_left = 0;
+	u8 head[AT_TEXT];
+	head[AT_TYPE] = type;
+	head[AT_LENGTH] = 0xFF;  // written at the end
+	u32 time = wall_clock_is_set() ? wall_clock_seconds() : 0;
+	head[AT_TIME] = time;
+	head[AT_TIME + 1] = time >> 8;
+	head[AT_TIME + 2] = time >> 16;
+	head[AT_TIME + 3] = time >> 24;
+	if (incoming && !records_write(incoming, AT_TYPE, head, AT_LENGTH)) {
+		incoming = 0;
+	}
+	if (incoming && !records_write(incoming, AT_TIME, head + AT_TIME, 4)) {
+		incoming = 0;
+	}
+}
+
+static __attribute__((noinline)) void add_text(void)
+{
+	if (decoded_length > 0 && !records_write(incoming, AT_TEXT + incoming_length, decoded, decoded_length)) {
+		incoming = 0;
+		return;
+	}
+	incoming_length += decoded_length;
+}
+
+static __attribute__((noinline)) void finish_message(void)
+{
+	u32 record = incoming;
+	incoming = 0;
+	if (!records_write(record, AT_LENGTH, &incoming_length, 1) || !records_commit(&ring, record)) {
+		return;
+	}
+	if (count < MESSAGES_KEPT) {
+		++count;
+	}
+	shown_index = -1;
+	is_new = 1;
+}
+
 void messages_receive(const u8 *packet, int length)
 {
 	if (length < TEXT_OFFSET) {
@@ -78,27 +162,20 @@ void messages_receive(const u8 *packet, int length)
 	u8 sequence = packet[2];
 
 	if (sequence == HEADER_SEQUENCE) {
-		incoming.type = length > 4 ? packet[4] : 0;
-		incoming.length = 0;
-		incoming.text[0] = 0;
-		incoming_id = id;
-		code_point = 0;
-		continuation_left = 0;
-		receiving = 1;
+		start_message(id, length > 4 ? packet[4] : 0);
 		return;
 	}
-	if (!receiving || id != incoming_id || sequence < FIRST_TEXT_SEQUENCE) {
+	if (!incoming || id != incoming_id || sequence < FIRST_TEXT_SEQUENCE) {
 		return;
 	}
 	// The text ends at the packet's end or at the first zero byte.
+	decoded_length = 0;
 	for (int i = TEXT_OFFSET; i < length && packet[i] != 0; ++i) {
 		decode_byte(packet[i]);
 	}
-	if (sequence == id) {
-		latest = incoming;
-		receiving = 0;
-		has_latest = 1;
-		is_new = 1;
+	add_text();
+	if (incoming && sequence == id) {
+		finish_message();
 	}
 }
 
@@ -109,9 +186,43 @@ int messages_take_new(void)
 	return was_new;
 }
 
-const message_t *messages_latest(void)
+int messages_count(void)
 {
-	return has_latest ? &latest : NULL;
+	return count;
+}
+
+const message_t *messages_get(int index)
+{
+	if (index < 0 || index >= count) {
+		return NULL;
+	}
+	if (index == shown_index) {
+		return &shown;
+	}
+	u32 record = ring.newest;
+	for (int i = 0; record && i < index; ++i) {
+		record = records_older(&ring, record);
+	}
+	if (!record) {
+		return NULL;
+	}
+	u8 head[AT_TEXT];
+	records_read(record, 0, head, sizeof head);
+	shown.type = head[AT_TYPE];
+	shown.length = head[AT_LENGTH] <= MESSAGE_MAX_TEXT ? head[AT_LENGTH] : 0;
+	shown.time = head[AT_TIME] | head[AT_TIME + 1] << 8 | (u32)head[AT_TIME + 2] << 16 | (u32)head[AT_TIME + 3] << 24;
+	records_read(record, AT_TEXT, shown.text, shown.length);
+	shown.text[shown.length] = 0;
+	shown_index = index;
+	return &shown;
+}
+
+int messages_clear(void)
+{
+	incoming = 0;
+	count = 0;
+	shown_index = -1;
+	return records_clear(&ring);
 }
 
 const char *messages_type_name(u8 type)

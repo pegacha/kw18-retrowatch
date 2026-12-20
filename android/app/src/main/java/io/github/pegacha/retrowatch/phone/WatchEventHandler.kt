@@ -21,7 +21,8 @@ import kotlinx.coroutines.launch
 
 /**
  * Does on the phone what the watch asks for: rings it for "find phone", hangs up a call when
- * "reject" is pressed, and passes the music screen's keys to whatever is playing. The camera keys are only logged: the app has no camera.
+ * "reject" is pressed, and passes the music screen's keys to whatever is playing. The camera keys
+ * belong to the camera remote (CameraScreen), which reads them while it's open.
  */
 class WatchEventHandler(
     context: Context,
@@ -46,7 +47,7 @@ class WatchEventHandler(
                     is WatchReply.FindPhone -> if (reply.start) startRinging() else stopRinging()
                     is WatchReply.MusicControl -> reply.key?.let(::handleMusicKey)
                     is WatchReply.RejectCall -> callRejecter.rejectRingingCall()
-                    is WatchReply.CameraShutter, is WatchReply.CameraMode -> Log.i(TAG, "Camera key ignored: $reply")
+                    is WatchReply.CameraShutter, is WatchReply.CameraMode -> Log.i(TAG, "Camera key: $reply")
                     else -> Unit
                 }
             }

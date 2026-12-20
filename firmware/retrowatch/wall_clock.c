@@ -11,6 +11,8 @@ static u32 seconds;
 static u32 uptime;
 static u32 last_tick;
 static u32 ticks_left_over;
+static u32 millis;
+static u32 ms_ticks_left_over;
 static int is_set;
 
 void wall_clock_init(void)
@@ -22,7 +24,10 @@ void wall_clock_poll(void)
 {
 	u32 now = clock_time();
 	ticks_left_over += now - last_tick;
+	ms_ticks_left_over += now - last_tick;
 	last_tick = now;
+	millis += ms_ticks_left_over / CLOCK_SYS_CLOCK_1MS;
+	ms_ticks_left_over %= CLOCK_SYS_CLOCK_1MS;
 	while (ticks_left_over >= TICKS_PER_SECOND) {
 		ticks_left_over -= TICKS_PER_SECOND;
 		++seconds;
@@ -51,6 +56,11 @@ u32 wall_clock_seconds(void)
 u32 wall_clock_uptime(void)
 {
 	return uptime;
+}
+
+u32 wall_clock_uptime_ms(void)
+{
+	return millis;
 }
 
 // Days since 1970-01-01 to a calendar date: Howard Hinnant's

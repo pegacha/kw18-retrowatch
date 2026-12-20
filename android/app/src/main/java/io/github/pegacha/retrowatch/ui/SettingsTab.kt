@@ -187,6 +187,26 @@ private fun SaveBar(connected: Boolean, onSave: () -> Unit, onDiscard: () -> Uni
     }
 }
 
+/** The name the watch shows when phones look for it: printable ASCII, up to 13 characters. */
+@Composable
+private fun WatchNameDialog(name: String, onDone: (String) -> Unit, onDismiss: () -> Unit) {
+    var typed by remember { mutableStateOf(name) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Watch name") },
+        text = {
+            OutlinedTextField(
+                value = typed,
+                onValueChange = { typed = it.take(WatchCommands.DEVICE_NAME_MAX_LENGTH) },
+                singleLine = true,
+                supportingText = { Text("Letters, digits and plain punctuation, up to ${WatchCommands.DEVICE_NAME_MAX_LENGTH}") },
+            )
+        },
+        confirmButton = { TextButton(onClick = { onDone(typed) }) { Text("OK") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
 /** A slider that saves when it's let go, so dragging doesn't send a packet per step. */
 @Composable
 private fun ScreenOnTimeRow(seconds: Int, onChange: (Int) -> Unit) {
@@ -207,8 +227,18 @@ private fun ScreenOnTimeRow(seconds: Int, onChange: (Int) -> Unit) {
 @Composable
 private fun DisplayPage(settings: WatchSettings, onChange: (WatchSettings) -> Unit) {
     var choosingLanguage by remember { mutableStateOf(false) }
+    var naming by remember { mutableStateOf(false) }
 
     Section(title = "Clock and language", icon = R.drawable.ic_display) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { naming = true },
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("Watch name")
+            Text(settings.watchName)
+        }
         SwitchRow("12-hour clock", settings.twelveHourClock) { onChange(settings.copy(twelveHourClock = it)) }
         Row(
             modifier = Modifier
@@ -225,6 +255,17 @@ private fun DisplayPage(settings: WatchSettings, onChange: (WatchSettings) -> Un
         ScheduledSwitchRows("Light the screen when you raise your wrist", settings.raiseToWake) {
             onChange(settings.copy(raiseToWake = it))
         }
+    }
+
+    if (naming) {
+        WatchNameDialog(
+            name = settings.watchName,
+            onDone = { name ->
+                onChange(settings.copy(watchName = WatchCommands.cleanDeviceName(name)))
+                naming = false
+            },
+            onDismiss = { naming = false },
+        )
     }
 
     if (choosingLanguage) {

@@ -23,3 +23,4 @@ u32 clock_time(void);
 int clock_time_exceed(u32 ref, u32 us);
 int gpio_read(int pin);
 void gpio_set_wakeup(int pin, unsigned int pol, int en);
+int cpu_sleep_wakeup(int mode, int sources, u32 wakeup_tick);

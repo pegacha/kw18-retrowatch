@@ -37,8 +37,8 @@ MAX_IMAGE_SIZE = 0x1C000
 ALLOWED_REFERRERS = {
     # Primitives (SDK flash driver).
     "flash_erase_sector": {"erase_sector", "smp_erase_flash_sector", "otaWrite",
-                           "bls_ota_procTimeout"},
-    "flash_page_program": {"program_and_verify"},
+                           "bls_ota_procTimeout", "records_flash_erase"},
+    "flash_page_program": {"program_and_verify", "records_flash_program"},
     "flash_write_page": {"smp_write_flash_page", "ota_set_flag", "otaWrite"},
     "flash_mspi_write_ram": {"flash_page_program", "flash_erase_sector"},
     "flash_write_status": set(),
@@ -48,6 +48,20 @@ ALLOWED_REFERRERS = {
     "program_and_verify": {"save_backup", "rewrite_first_sector", "clear_own_flag",
                            "copy_own_first_sector", "zero_marker", "restore_keep",
                            "restore_release_previous"},
+    # RetroWatch's saved data (records.c), which only writes inside its data
+    # area at 0x78000-0x7FFFF, and who may write it.
+    "records_flash_erase": {"erase_ring_sector"},
+    "records_flash_program": {"program_checked"},
+    "erase_ring_sector": {"records_begin", "records_clear"},
+    "program_checked": {"records_write", "records_commit"},
+    "records_begin": {"settings_remember", "write_slot", "start_message"},
+    "records_write": {"write_entry", "write_slot", "start_message", "add_text", "finish_message"},
+    "records_commit": {"settings_remember", "write_slot", "finish_message"},
+    "records_clear": {"settings_clear", "history_clear", "messages_clear"},
+    "settings_clear": {"handle_restart"},
+    "history_clear": {"handle_restart"},
+    "messages_clear": {"handle_restart"},
+    "write_entry": {"settings_remember"},
     # restore.c's entry points that write, and who may start them.
     "restore_keep": {"keep_image"},
     "restore_go_back": {"go_back", "go_back_or_restart"},

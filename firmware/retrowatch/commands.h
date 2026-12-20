@@ -33,3 +33,7 @@ int commands_music_key(enum music_key key);
 
 // Hangs up the ringing call.
 int commands_reject_call(void);
+
+// Takes a photo, on the camera screen the app opened; or closes it.
+int commands_camera_shutter(void);
+int commands_camera_closed(void);

@@ -27,3 +27,14 @@ int bluetooth_replies_on(void);
 
 // The value of the standard battery level characteristic (0x2A19).
 void bluetooth_set_battery_level(int percent);
+
+// The name it advertises: printable ASCII, up to 13 characters as the
+// stock firmware (opcode 0x2C). KW18 until set. Returns 0 and keeps the old
+// one for anything else.
+#define BLUETOOTH_NAME_MAX 13
+int bluetooth_set_name(const u8 *name, int length);
+int bluetooth_name(u8 *out);
+
+// Off: no advertising, and the link, if any, ended; for the watch switched
+// off. On: advertising again.
+void bluetooth_set_radio(int on);

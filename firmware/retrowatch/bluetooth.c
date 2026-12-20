@@ -121,6 +121,12 @@ static const attribute_t kAttributes[] = {
 static bluetooth_command_fn command_handler;
 static bluetooth_link_fn link_handler;
 static int connected;
+static int radio_off;
+
+// The name it advertises; the GATT device name stays KW18 (kDeviceName):
+// the attribute table is in flash.
+static u8 name[BLUETOOTH_NAME_MAX];
+static u8 name_length;
 
 static int on_command_write(void *p)
 {
@@ -144,17 +150,34 @@ static void on_disconnect(u8 event, u8 *data, int length)
 	connected = 0;
 	reply_ccc[0] = 0;  // the next phone subscribes afresh
 	reply_ccc[1] = 0;
+	if (radio_off) {
+		bls_ll_setAdvEnable(0);
+	}
 	link_handler(0);
+}
+
+// Flags, the name, and service 0x56FF; the scan response has the name again.
+static void advertise_name(void)
+{
+	u8 data[3 + 2 + BLUETOOTH_NAME_MAX + 4];
+	int length = 0;
+	data[length++] = 0x02;
+	data[length++] = 0x01;
+	data[length++] = 0x05;  // LE only, limited discoverable
+	data[length++] = 1 + name_length;
+	data[length++] = 0x09;  // complete name
+	memcpy(data + length, name, name_length);
+	length += name_length;
+	data[length++] = 0x03;
+	data[length++] = 0x03;
+	data[length++] = 0xFF;  // service 0x56FF
+	data[length++] = 0x56;
+	bls_ll_setAdvData(data, length);
+	bls_ll_setScanRspData(data + 3, 2 + name_length);
 }
 
 void bluetooth_init(const u8 mac[6], bluetooth_command_fn on_command, bluetooth_link_fn on_link)
 {
-	static const u8 kAdvertising[] = {
-		0x02, 0x01, 0x05,                  // flags: LE only, limited discoverable
-		0x05, 0x09, 'K', 'W', '1', '8',    // complete name
-		0x03, 0x03, 0xFF, 0x56,            // service 0x56FF
-	};
-
 	command_handler = on_command;
 	link_handler = on_link;
 
@@ -169,8 +192,9 @@ void bluetooth_init(const u8 mac[6], bluetooth_command_fn on_command, bluetooth_
 	blc_l2cap_register_handler(blc_l2cap_packet_receive);
 	bls_smp_enableParing(SMP_PARING_DISABLE_TRRIGER);
 
-	bls_ll_setAdvData((u8 *)kAdvertising, sizeof kAdvertising);
-	bls_ll_setScanRspData((u8 *)kAdvertising + 3, 6);
+	memcpy(name, kDeviceName, sizeof kDeviceName);
+	name_length = sizeof kDeviceName;
+	advertise_name();
 	bls_ll_setAdvParam(ADV_INTERVAL_30MS, ADV_INTERVAL_35MS, ADV_TYPE_CONNECTABLE_UNDIRECTED,
 	                   OWN_ADDRESS_PUBLIC, 0, NULL, BLT_ENABLE_ADV_ALL, ADV_FP_NONE);
 	bls_ll_setAdvEnable(1);
@@ -198,4 +222,35 @@ int bluetooth_replies_on(void)
 void bluetooth_set_battery_level(int percent)
 {
 	battery_level = (u8)percent;
+}
+
+int bluetooth_set_name(const u8 *new_name, int length)
+{
+	if (length < 1 || length > BLUETOOTH_NAME_MAX) {
+		return 0;
+	}
+	for (int i = 0; i < length; ++i) {
+		if (new_name[i] < 0x20 || new_name[i] > 0x7E) {
+			return 0;
+		}
+	}
+	memcpy(name, new_name, length);
+	name_length = length;
+	advertise_name();
+	return 1;
+}
+
+int bluetooth_name(u8 *out)
+{
+	memcpy(out, name, name_length);
+	return name_length;
+}
+
+void bluetooth_set_radio(int on)
+{
+	radio_off = !on;
+	bls_ll_setAdvEnable(on ? 1 : 0);
+	if (!on && connected) {
+		bls_ll_terminateConnection(HCI_ERR_REMOTE_USER_TERM_CONN);
+	}
 }

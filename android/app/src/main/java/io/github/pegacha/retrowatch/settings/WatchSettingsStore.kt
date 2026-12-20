@@ -27,6 +27,7 @@ class WatchSettingsStore(context: Context) {
     fun save(settings: WatchSettings) = preferences.edit { putString(KEY_SETTINGS, toJson(settings).toString()) }
 
     private fun toJson(settings: WatchSettings) = JSONObject().apply {
+        put("watchName", settings.watchName)
         put("twelveHourClock", settings.twelveHourClock)
         put("screenOnSeconds", settings.screenOnSeconds)
         put("language", settings.language.name)
@@ -94,6 +95,7 @@ class WatchSettingsStore(context: Context) {
             faceColour = json.optInt("faceColour", defaults.faceColour),
             faceBackground = json.optInt("faceBackground", defaults.faceBackground),
             screenOnSeconds = json.optInt("screenOnSeconds", defaults.screenOnSeconds),
+            watchName = json.optString("watchName", defaults.watchName),
             profile = UserProfile(
                 age = profile.getInt("age"),
                 isMale = profile.getBoolean("isMale"),

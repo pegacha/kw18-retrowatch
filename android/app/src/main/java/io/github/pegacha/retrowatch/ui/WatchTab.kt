@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -34,7 +35,7 @@ import java.time.format.DateTimeFormatter
 
 /** The watch itself: connection, battery, quick actions and the weather it shows. */
 @Composable
-fun WatchTab(viewModel: MainViewModel, modifier: Modifier) {
+fun WatchTab(viewModel: MainViewModel, modifier: Modifier, onOpenCamera: () -> Unit) {
     val status by viewModel.watchStatus.collectAsStateWithLifecycle()
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
     val weather by viewModel.weather.collectAsStateWithLifecycle()
@@ -44,8 +45,9 @@ fun WatchTab(viewModel: MainViewModel, modifier: Modifier) {
     TabContent(modifier) {
         StatusSection(status, connected, viewModel::refresh)
         BatterySection(status, battery)
-        ActionsSection(connected, viewModel::syncTime, viewModel::findWatch, viewModel::sendTestNotification)
+        ActionsSection(connected, viewModel::syncTime, viewModel::findWatch, viewModel::sendTestNotification, onOpenCamera)
         WeatherSection(weather, permissions.location, connected, viewModel::onResume, viewModel::sendWeatherNow)
+        RestartSection(connected, viewModel::restartWatch, viewModel::clearWatchData)
         TextButton(onClick = viewModel::forgetWatch) { Text("Forget this watch") }
     }
 }
@@ -138,6 +140,7 @@ private fun ActionsSection(
     onSyncTime: () -> Unit,
     onFindWatch: (Boolean) -> Unit,
     onTestNotification: () -> Unit,
+    onOpenCamera: () -> Unit,
 ) {
     Section(title = "Try it", icon = R.drawable.ic_try_it) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -146,8 +149,49 @@ private fun ActionsSection(
         }
         OutlinedButton(onClick = onTestNotification, enabled = connected) { Text("Send test notification") }
         OutlinedButton(onClick = onSyncTime, enabled = connected) { Text("Set watch clock to phone time") }
+        OutlinedButton(onClick = onOpenCamera, enabled = connected) { Text("Camera remote") }
     }
 }
+
+/** Restart, or wipe the settings, messages and history it keeps; each asked twice. */
+@Composable
+private fun RestartSection(connected: Boolean, onRestart: () -> Unit, onClearData: () -> Unit) {
+    var asking by rememberSaveable { mutableStateOf<String?>(null) }
+
+    Section(title = "Restart", icon = R.drawable.ic_connection) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { asking = RESTART }, enabled = connected) { Text("Restart the watch") }
+            OutlinedButton(onClick = { asking = CLEAR }, enabled = connected) { Text("Clear its data") }
+        }
+    }
+
+    asking?.let { what ->
+        AlertDialog(
+            onDismissRequest = { asking = null },
+            title = { Text(if (what == RESTART) "Restart the watch?" else "Clear the watch's data?") },
+            text = {
+                Text(
+                    if (what == RESTART) {
+                        "It reconnects by itself in a few seconds."
+                    } else {
+                        "The watch forgets its settings, messages and step and sleep history, then restarts. " +
+                            "The app sends its settings again; history it hasn't synced yet is lost."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (what == RESTART) onRestart() else onClearData()
+                    asking = null
+                }) { Text(if (what == RESTART) "Restart" else "Clear") }
+            },
+            dismissButton = { TextButton(onClick = { asking = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+private const val RESTART = "restart"
+private const val CLEAR = "clear"
 
 @Composable
 private fun WeatherSection(

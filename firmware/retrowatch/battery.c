@@ -78,3 +78,8 @@ int battery_allows_flash_writes(void)
 {
 	return percent >= MIN_PERCENT_FOR_WRITES;
 }
+
+int battery_allows_saving(void)
+{
+	return percent > 0;
+}

@@ -15,12 +15,16 @@
 #include "drivers.h"
 #include "factory_data.h"
 #include "heart.h"
+#include "history.h"
 #include "inputs.h"
+#include "messages.h"
 #include "motor.h"
 #include "power.h"
 #include "restore.h"
+#include "records.h"
 #include "schedule.h"
 #include "screens.h"
+#include "settings.h"
 #include "stack_check.h"
 #include "stack/ble/ble.h"
 #include "update_gate.h"
@@ -62,7 +66,7 @@ static void check_schedule(void)
 	wall_time_t now;
 	wall_clock_split(wall_clock_seconds(), &now);
 	int slot = -1;
-	enum schedule_event event = schedule_minute(&now, activity_steps_today(), &slot);
+	enum schedule_event event = schedule_minute(&now, history_steps_today(), &slot);
 	switch (event) {
 	case SCHEDULE_ALARM:   screens_alarm(slot); break;
 	case SCHEDULE_NOTHING: break;
@@ -115,6 +119,12 @@ int main(void)
 	bluetooth_init(mac, commands_handle, commands_link_changed);
 	power_init(&restore_report);
 	battery_init();
+	records_set_write_check(battery_allows_saving);
+	history_init();
+	messages_init();
+	// The settings the app last sent, as if it had just sent them again.
+	settings_init();
+	settings_replay(commands_handle);
 	activity_init();
 	heart_init();
 	watchdog_feed();
@@ -125,10 +135,14 @@ int main(void)
 		blt_sdk_main_loop();
 		wall_clock_poll();
 		battery_poll();
-		activity_poll();
-		check_schedule();
-		check_raise();
-		heart_poll();
+		// Switched off, only the clock and the history's slots go on.
+		if (!power_is_off()) {
+			activity_poll();
+			check_schedule();
+			check_raise();
+			heart_poll();
+		}
+		history_poll(wall_clock_is_set(), wall_clock_seconds(), activity_steps_total(), activity_movement_total());
 		motor_poll();
 		commands_poll();
 		update_gate_poll();
