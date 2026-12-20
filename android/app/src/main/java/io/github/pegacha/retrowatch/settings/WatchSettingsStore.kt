@@ -62,6 +62,7 @@ class WatchSettingsStore(context: Context) {
         put("autoMeasure", settings.autoMeasure)
         put("faceColour", settings.faceColour)
         put("faceBackground", settings.faceBackground)
+        put("originalFace", settings.originalFace)
         put("faceDesign", settings.faceDesign.toJson())
         put("alarms", JSONArray(settings.alarms.map { alarm ->
             JSONObject().apply {
@@ -100,6 +101,7 @@ class WatchSettingsStore(context: Context) {
             autoMeasure = json.optBoolean("autoMeasure", defaults.autoMeasure),
             faceColour = json.optInt("faceColour", defaults.faceColour),
             faceBackground = json.optInt("faceBackground", defaults.faceBackground),
+            originalFace = json.optBoolean("originalFace", defaults.originalFace),
             faceDesign = json.optJSONObject("faceDesign")?.toFaceDesign() ?: defaults.faceDesign,
             screenOnSeconds = json.optInt("screenOnSeconds", defaults.screenOnSeconds),
             watchName = json.optString("watchName", defaults.watchName),

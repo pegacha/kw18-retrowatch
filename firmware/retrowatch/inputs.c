@@ -52,7 +52,7 @@ void inputs_init(void)
 
 	button.level = button.raw = !gpio_read(PIN_BUTTON);
 	touch.level = touch.raw = gpio_read(PIN_TOUCH) ? 1 : 0;
-	charger.level = charger.raw = !gpio_read(PIN_CHARGER);
+	charger.level = charger.raw = gpio_read(PIN_CHARGER) ? 1 : 0;
 	last_sample = clock_time();
 	pressed_at = last_sample;
 }
@@ -85,7 +85,7 @@ enum input_event inputs_poll(void)
 	if (debounce(&touch, gpio_read(PIN_TOUCH) ? 1 : 0) && touch.level) {
 		return INPUT_TOUCH;
 	}
-	if (debounce(&charger, !gpio_read(PIN_CHARGER))) {
+	if (debounce(&charger, gpio_read(PIN_CHARGER) ? 1 : 0)) {
 		return INPUT_CHARGER;
 	}
 	return INPUT_NONE;

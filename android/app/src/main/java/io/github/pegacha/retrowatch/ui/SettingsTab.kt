@@ -96,6 +96,7 @@ fun SettingsTab(viewModel: MainViewModel, modifier: Modifier, onOpenAppearance: 
     val updates by viewModel.updates.collectAsStateWithLifecycle()
     val faceSend by viewModel.faceSend.collectAsStateWithLifecycle()
     val connected = status.connection == ConnectionState.READY
+    val takesFaces = status.runningRetroWatch && (status.deviceInfo?.firmwareVersion ?: 0) >= FaceTransfer.FIRST_VERSION
     var draft by remember(saved) { mutableStateOf(saved) }
     var page by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
     BackHandler(enabled = page != null) { page = null }
@@ -124,10 +125,15 @@ fun SettingsTab(viewModel: MainViewModel, modifier: Modifier, onOpenAppearance: 
                             status.activity?.steps,
                             onChange,
                             faceSend = faceSend,
-                            canSendFaces = connected && status.runningRetroWatch &&
-                                (status.deviceInfo?.firmwareVersion ?: 0) >= FaceTransfer.FIRST_VERSION,
-                            onSendFace = viewModel::sendFace,
-                            onUseBuiltInFace = viewModel::useBuiltInFace,
+                            connected = connected,
+                            takesFaces = takesFaces,
+                            onPutOnWatch = { chosen ->
+                                if (chosen.originalFace) {
+                                    viewModel.putOriginalFace(chosen, takesFaces)
+                                } else {
+                                    viewModel.putTemplateFace(chosen)
+                                }
+                            },
                         )
                         SettingsPage.DISPLAY -> DisplayPage(draft, onChange)
                         SettingsPage.ALARMS -> AlarmsPage(draft, onChange)

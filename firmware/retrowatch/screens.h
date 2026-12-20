@@ -5,8 +5,7 @@
 //   clock     the face (face.h): time, date, steps, weather, link, battery;
 //   activity  today's steps, distance, kcal and the step goal (profile.h);
 //   sleep     last night: total, deep, light (history.h);
-//   heart     a heart rate measurement, started by arriving here, or a hold
-//             (heart.h);
+//   heart     the last heart rate; a hold measures it (heart.h);
 //   message   how many messages are kept and the newest; a hold opens the
 //             reader (a press turns the page, then goes to the next older
 //             message; a hold closes it). On a call, a hold rejects it;

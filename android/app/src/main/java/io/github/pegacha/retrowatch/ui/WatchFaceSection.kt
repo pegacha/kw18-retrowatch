@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -15,8 +16,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,7 +40,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import io.github.pegacha.retrowatch.R
 import io.github.pegacha.retrowatch.face.AndroidGlyphs
-import io.github.pegacha.retrowatch.protocol.BuiltFace
 import io.github.pegacha.retrowatch.protocol.FaceCommands
 import io.github.pegacha.retrowatch.protocol.FaceDesign
 import io.github.pegacha.retrowatch.protocol.FaceFile
@@ -52,14 +55,20 @@ import java.time.LocalDateTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Which of the face's colours the picker changes. */
-private enum class FacePart(val label: String) { DIGITS("Digits"), BACKGROUND("Background") }
+/** The face's colours the picker changes: the original's two, or a template's four. */
+private enum class FaceColour(val label: String) {
+    DIGITS("Digits"),
+    MAIN("Main"),
+    ACCENT("Accent"),
+    BACKGROUND("Background"),
+    EFFECT("Effect"),
+}
 
 /**
- * The RetroWatch face: a preview drawn from the same face file the watch has, and its colours.
- * Only shown while the watch runs RetroWatch; the stock firmware's faces can't change colour.
+ * The watch face, one panel: a choice of face (the watch's original, or a template), that face's
+ * options, a preview drawn as the watch will draw it, and one button that puts it on the watch.
+ * Only shown while the watch runs RetroWatch; faces other than the original need RetroWatch 31.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WatchFaceSection(
     settings: WatchSettings,
@@ -67,21 +76,35 @@ fun WatchFaceSection(
     steps: Int?,
     onChange: (WatchSettings) -> Unit,
     faceSend: FaceSendState,
-    canSendFaces: Boolean,
-    onSendFace: (FaceDesign) -> Unit,
-    onUseBuiltInFace: () -> Unit,
+    connected: Boolean,
+    takesFaces: Boolean,
+    onPutOnWatch: (WatchSettings) -> Unit,
 ) {
     val context = LocalContext.current
-    val face = remember { loadBuiltInFace(context) }
-    var part by rememberSaveable { mutableStateOf(FacePart.DIGITS) }
-
-    if (face != null) {
-        Section(title = "Preview", icon = R.drawable.ic_tab_watch) {
-            val preview = remember(settings.faceColour, settings.faceBackground, batteryPercent, steps) {
-                previewBitmap(face, settings.faceColour, settings.faceBackground, batteryPercent, steps)
+    val original = remember { loadBuiltInFace(context) }
+    val values = previewValues(batteryPercent, steps)
+    val design = settings.faceDesign
+    val preview by produceState<Pair<Bitmap, Set<FaceInfo>>?>(
+        null, settings.originalFace, design, settings.faceColour, settings.faceBackground, values,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            if (settings.originalFace) {
+                original?.let {
+                    val colours = mapOf(FaceCommands.MAIN_COLOUR to settings.faceColour, FaceCommands.BACKGROUND to settings.faceBackground)
+                    bitmap(it.render(values, colours)) to emptySet()
+                }
+            } else {
+                val built = FaceTemplates(AndroidGlyphs, context.resources.configuration.locales[0]).build(design)
+                bitmap(FaceFile.parse(built.bytes).render(values)) to built.leftOut
             }
+        }
+    }
+
+    Section(title = "Watch face", icon = R.drawable.ic_tab_watch) {
+        FaceChooser(settings, takesFaces, onChange)
+        preview?.let { (bitmap, leftOut) ->
             Image(
-                bitmap = preview.asImageBitmap(),
+                bitmap = bitmap.asImageBitmap(),
                 contentDescription = "Preview of the watch face",
                 filterQuality = FilterQuality.None,
                 modifier = Modifier
@@ -89,158 +112,144 @@ fun WatchFaceSection(
                     .aspectRatio(FaceFile.WIDTH.toFloat() / FaceFile.HEIGHT)
                     .clip(RoundedCornerShape(8.dp)),
             )
-        }
-    }
-    Section(title = "Colours", icon = R.drawable.ic_display) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (option in FacePart.entries) {
-                val rgb = if (option == FacePart.DIGITS) settings.faceColour else settings.faceBackground
-                FilterChip(
-                    selected = option == part,
-                    onClick = { part = option },
-                    label = { Text(option.label) },
-                    leadingIcon = { ColourDot(rgb) },
-                )
-            }
-        }
-        // A picker of its own for each part, so each starts from its own colour.
-        key(part) {
-            ColourPicker(
-                rgb = if (part == FacePart.DIGITS) settings.faceColour else settings.faceBackground,
-                onPick = { rgb ->
-                    onChange(
-                        if (part == FacePart.DIGITS) settings.copy(faceColour = rgb) else settings.copy(faceBackground = rgb),
-                    )
-                },
-            )
-        }
-        TextButton(onClick = {
-            onChange(
-                settings.copy(
-                    faceColour = FaceCommands.DEFAULT_MAIN_COLOUR,
-                    faceBackground = FaceCommands.DEFAULT_BACKGROUND,
-                ),
-            )
-        }) {
-            Text("Back to the stock colours")
-        }
-        Text(
-            "For the built-in face. Sent when you save, and again each time the watch connects.",
-            style = MaterialTheme.typography.bodySmall,
-        )
-    }
-    OwnFaceSection(
-        design = settings.faceDesign,
-        onChange = { onChange(settings.copy(faceDesign = it)) },
-        values = previewValues(batteryPercent, steps),
-        faceSend = faceSend,
-        canSend = canSendFaces,
-        onSend = onSendFace,
-        onUseBuiltIn = onUseBuiltInFace,
-    )
-}
-
-/** Which of a made face's colours the picker changes. */
-private enum class DesignColour(val label: String) { MAIN("Main"), ACCENT("Accent"), BACKGROUND("Background"), EFFECT("Effect") }
-
-/**
- * A face made from a template: its options, a preview drawn as the watch will draw it, and the
- * buttons that send it (RetroWatch 31 and later) or go back to the built-in face.
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun OwnFaceSection(
-    design: FaceDesign,
-    onChange: (FaceDesign) -> Unit,
-    values: FaceValues,
-    faceSend: FaceSendState,
-    canSend: Boolean,
-    onSend: (FaceDesign) -> Unit,
-    onUseBuiltIn: () -> Unit,
-) {
-    val context = LocalContext.current
-    val built by produceState<Pair<Bitmap, BuiltFace>?>(null, design, values) {
-        value = withContext(Dispatchers.Default) {
-            val face = FaceTemplates(AndroidGlyphs, context.resources.configuration.locales[0]).build(design)
-            val pixels = FaceFile.parse(face.bytes).render(values)
-            Bitmap.createBitmap(pixels, FaceFile.WIDTH, FaceFile.HEIGHT, Bitmap.Config.ARGB_8888) to face
-        }
-    }
-    var colourPart by rememberSaveable { mutableStateOf(DesignColour.MAIN) }
-
-    Section(title = "Your own face", icon = R.drawable.ic_tab_watch) {
-        built?.let { (bitmap, face) ->
-            Image(
-                bitmap = bitmap.asImageBitmap(),
-                contentDescription = "Preview of your face",
-                filterQuality = FilterQuality.None,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(FaceFile.WIDTH.toFloat() / FaceFile.HEIGHT)
-                    .clip(RoundedCornerShape(8.dp)),
-            )
-            if (face.leftOut.isNotEmpty()) {
+            if (leftOut.isNotEmpty()) {
                 Text(
-                    "No room for: " + face.leftOut.joinToString { it.label.lowercase() } + ".",
+                    "No room for: " + leftOut.joinToString { it.label.lowercase() } + ".",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
             }
         }
-        ChoiceRow("Style", FaceTemplate.entries, design.template, { it.label }) { onChange(design.copy(template = it)) }
-        ChoiceRow("Font", FaceFont.entries, design.font, { it.label }) { onChange(design.copy(font = it)) }
-        ChoiceRow("Text effect", TextEffect.entries, design.effect, { it.label }) { onChange(design.copy(effect = it)) }
-
-        Text("Show", style = MaterialTheme.typography.labelLarge)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = design.seconds,
-                onClick = { onChange(design.copy(seconds = !design.seconds)) },
-                label = { Text("Seconds") },
-            )
-            for (info in FaceInfo.entries) {
-                val shown = info in design.info
-                FilterChip(
-                    selected = shown,
-                    onClick = { onChange(design.copy(info = if (shown) design.info - info else design.info + info)) },
-                    label = { Text(info.label) },
-                )
-            }
-        }
-
-        Text("Colours", style = MaterialTheme.typography.labelLarge)
-        val parts = DesignColour.entries.filter { it != DesignColour.EFFECT || design.effect != TextEffect.NONE }
-        val part = if (colourPart in parts) colourPart else DesignColour.MAIN
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (option in parts) {
-                FilterChip(
-                    selected = option == part,
-                    onClick = { colourPart = option },
-                    label = { Text(option.label) },
-                    leadingIcon = { ColourDot(design.colourOf(option)) },
-                )
-            }
-        }
-        key(part) {
-            ColourPicker(rgb = design.colourOf(part), onPick = { onChange(design.withColour(part, it)) })
+        if (settings.originalFace) {
+            OriginalOptions(settings, onChange)
+        } else {
+            TemplateOptions(design) { onChange(settings.copy(faceDesign = it)) }
         }
 
         if (faceSend.sending) {
             Text("Sending… ${faceSend.percent}%")
         } else {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { onSend(design) }, enabled = canSend) { Text("Send to the watch") }
-                TextButton(onClick = onUseBuiltIn, enabled = canSend) { Text("Back to the built-in face") }
+            Button(onClick = { onPutOnWatch(settings) }, enabled = connected && (settings.originalFace || takesFaces)) {
+                Text("Put on the watch")
             }
         }
         faceSend.message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-        if (!canSend) {
+        if (!takesFaces) {
             Text(
-                "Sending a face needs RetroWatch ${FaceTransfer.FIRST_VERSION} or later on the watch.",
+                "Faces other than the original need RetroWatch ${FaceTransfer.FIRST_VERSION} or later on the watch.",
                 style = MaterialTheme.typography.bodySmall,
             )
         }
     }
+}
+
+/** The face to put on the watch, from a drop-down list: the original, or one of the templates. */
+@Composable
+private fun FaceChooser(settings: WatchSettings, takesFaces: Boolean, onChange: (WatchSettings) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val chosen = if (settings.originalFace) ORIGINAL_LABEL else settings.faceDesign.template.label
+    Box {
+        OutlinedTextField(
+            value = chosen,
+            onValueChange = {},
+            readOnly = true,
+            label = { Text("Face") },
+            trailingIcon = { Text(if (open) "▴" else "▾") },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        // The field only shows the choice; a tap anywhere on it opens the list.
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .clickable { open = true },
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text(ORIGINAL_LABEL) },
+                onClick = {
+                    onChange(settings.copy(originalFace = true))
+                    open = false
+                },
+            )
+            for (template in FaceTemplate.entries) {
+                DropdownMenuItem(
+                    text = { Text(template.label) },
+                    enabled = takesFaces,
+                    onClick = {
+                        onChange(settings.copy(originalFace = false, faceDesign = settings.faceDesign.copy(template = template)))
+                        open = false
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** The original face: its digits' colour and its background. */
+@Composable
+private fun OriginalOptions(settings: WatchSettings, onChange: (WatchSettings) -> Unit) {
+    var part by rememberSaveable { mutableStateOf(FaceColour.DIGITS) }
+    val parts = listOf(FaceColour.DIGITS, FaceColour.BACKGROUND)
+    val shown = if (part in parts) part else FaceColour.DIGITS
+    val rgbOf = { p: FaceColour -> if (p == FaceColour.DIGITS) settings.faceColour else settings.faceBackground }
+    ColourChoice(parts, shown, rgbOf, onPart = { part = it }) { rgb ->
+        onChange(if (shown == FaceColour.DIGITS) settings.copy(faceColour = rgb) else settings.copy(faceBackground = rgb))
+    }
+    TextButton(onClick = {
+        onChange(settings.copy(faceColour = FaceCommands.DEFAULT_MAIN_COLOUR, faceBackground = FaceCommands.DEFAULT_BACKGROUND))
+    }) {
+        Text("Back to the stock colours")
+    }
+}
+
+/** A template's options: font, one text effect, what it shows, and its colours. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TemplateOptions(design: FaceDesign, onChange: (FaceDesign) -> Unit) {
+    ChoiceRow("Font", FaceFont.entries, design.font, { it.label }) { onChange(design.copy(font = it)) }
+    ChoiceRow("Text effect", TextEffect.entries, design.effect, { it.label }) { onChange(design.copy(effect = it)) }
+
+    Text("Show", style = MaterialTheme.typography.labelLarge)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(selected = design.seconds, onClick = { onChange(design.copy(seconds = !design.seconds)) }, label = { Text("Seconds") })
+        for (info in FaceInfo.entries) {
+            val shown = info in design.info
+            FilterChip(
+                selected = shown,
+                onClick = { onChange(design.copy(info = if (shown) design.info - info else design.info + info)) },
+                label = { Text(info.label) },
+            )
+        }
+    }
+
+    var part by rememberSaveable { mutableStateOf(FaceColour.MAIN) }
+    val parts = listOfNotNull(FaceColour.MAIN, FaceColour.ACCENT, FaceColour.BACKGROUND, FaceColour.EFFECT.takeIf { design.effect != TextEffect.NONE })
+    val shown = if (part in parts) part else FaceColour.MAIN
+    ColourChoice(parts, shown, { design.colourOf(it) }, onPart = { part = it }) { onChange(design.withColour(shown, it)) }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ColourChoice(
+    parts: List<FaceColour>,
+    shown: FaceColour,
+    rgbOf: (FaceColour) -> Int,
+    onPart: (FaceColour) -> Unit,
+    onPick: (Int) -> Unit,
+) {
+    Text("Colours", style = MaterialTheme.typography.labelLarge)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (option in parts) {
+            FilterChip(
+                selected = option == shown,
+                onClick = { onPart(option) },
+                label = { Text(option.label) },
+                leadingIcon = { ColourDot(rgbOf(option)) },
+            )
+        }
+    }
+    // A picker of its own for each part, so each starts from its own colour.
+    key(shown) { ColourPicker(rgb = rgbOf(shown), onPick = onPick) }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -254,18 +263,18 @@ private fun <T> ChoiceRow(title: String, options: List<T>, chosen: T, label: (T)
     }
 }
 
-private fun FaceDesign.colourOf(part: DesignColour) = when (part) {
-    DesignColour.MAIN -> main
-    DesignColour.ACCENT -> accent
-    DesignColour.BACKGROUND -> background
-    DesignColour.EFFECT -> effectColour
+private fun FaceDesign.colourOf(part: FaceColour) = when (part) {
+    FaceColour.ACCENT -> accent
+    FaceColour.BACKGROUND -> background
+    FaceColour.EFFECT -> effectColour
+    else -> main
 }
 
-private fun FaceDesign.withColour(part: DesignColour, rgb: Int) = when (part) {
-    DesignColour.MAIN -> copy(main = rgb)
-    DesignColour.ACCENT -> copy(accent = rgb)
-    DesignColour.BACKGROUND -> copy(background = rgb)
-    DesignColour.EFFECT -> copy(effectColour = rgb)
+private fun FaceDesign.withColour(part: FaceColour, rgb: Int) = when (part) {
+    FaceColour.ACCENT -> copy(accent = rgb)
+    FaceColour.BACKGROUND -> copy(background = rgb)
+    FaceColour.EFFECT -> copy(effectColour = rgb)
+    else -> copy(main = rgb)
 }
 
 @Composable
@@ -279,22 +288,13 @@ private fun ColourDot(rgb: Int) {
     )
 }
 
+private const val ORIGINAL_LABEL = "Original"
+
 private fun loadBuiltInFace(context: Context): FaceFile? = runCatching {
     FaceFile.parse(context.assets.open("faces/digital.rwf").use { it.readBytes() })
 }.getOrNull()
 
-/** The face with the time now, today's steps and the battery if the watch has said them. */
-private fun previewBitmap(
-    face: FaceFile,
-    colour: Int,
-    background: Int,
-    batteryPercent: Int?,
-    steps: Int?,
-): Bitmap {
-    val values = previewValues(batteryPercent, steps)
-    val pixels = face.render(values, mapOf(FaceCommands.MAIN_COLOUR to colour, FaceCommands.BACKGROUND to background))
-    return Bitmap.createBitmap(pixels, FaceFile.WIDTH, FaceFile.HEIGHT, Bitmap.Config.ARGB_8888)
-}
+private fun bitmap(pixels: IntArray): Bitmap = Bitmap.createBitmap(pixels, FaceFile.WIDTH, FaceFile.HEIGHT, Bitmap.Config.ARGB_8888)
 
 /** The time now (to the minute, so a preview isn't redrawn every second), today's steps, the battery. */
 private fun previewValues(batteryPercent: Int?, steps: Int?): FaceValues {

@@ -140,6 +140,7 @@ static u32 empty_since;
 static int switch_off_after_overlay;
 static u32 goal_day = 0xFFFFFFFF;
 static int goal_done;
+static int heart_tried;        // a measurement was started from the watch
 static int call_came;          // a call came in: a hold rejects it for a while
 static u32 call_came_at;
 static int background_changed;
@@ -461,8 +462,8 @@ static void draw_find(void)
 	lcd_draw_text(centred(4, 4), (LCD_HEIGHT - 4 * LCD_CHAR_HEIGHT) / 2, "HERE", LCD_WHITE, LCD_RED, 4);
 }
 
-// Heart rate: arriving here starts a measurement (heart.h), lit until it's
-// done; then its result, or NO READING.
+// Heart rate: the last reading; a 3 s hold measures (heart.h), lit until
+// it's done.
 static __attribute__((noinline)) void draw_heart(void)
 {
 	char text[MAX_FIELD_TEXT + 1];
@@ -474,16 +475,21 @@ static __attribute__((noinline)) void draw_heart(void)
 		draw_field(2, 4, 54, "KEEP STILL", DIM, 2);
 		return;
 	}
+	if (!heart_present()) {
+		draw_field(1, 4, 30, "NO SENSOR", TEXT, 2);
+		draw_field(2, 4, 54, "", DIM, 2);
+		return;
+	}
 	int bpm = heart_last_bpm();
 	if (bpm == 0) {
-		draw_field(1, 4, 30, heart_present() ? "NO READING" : "NO SENSOR", TEXT, 2);
-		draw_field(2, 4, 54, "", DIM, 2);
+		draw_field(1, 4, 30, heart_tried ? "NO READING" : "HOLD 3 S", TEXT, 2);
+		draw_field(2, 4, 54, heart_tried ? "HOLD: AGAIN" : "TO MEASURE", DIM, 2);
 		return;
 	}
 	char *end = add_number(text, bpm);
 	add_text(end, " BPM");
-	draw_field(1, 4, 30, text, TEXT, 3);
-	draw_field(2, 4, 60, "", DIM, 2);
+	draw_field(1, 4, 26, text, TEXT, 3);
+	draw_field(2, 4, 62, "HOLD: MEASURE AGAIN", DIM, 1);
 }
 
 // The phone's music: a touch plays or pauses, a 3 s hold skips a track.
@@ -1049,6 +1055,7 @@ static int handle_screen_action(enum input_event event)
 		return 1;
 	case SCREEN_HEART:
 		heart_measure_start();
+		heart_tried = 1;
 		return 1;
 	default:
 		return 0;
@@ -1115,9 +1122,6 @@ static void handle_input(enum input_event event)
 	} else if (event == INPUT_PRESS) {
 		leave_modes();
 		stop_phone_ringing();
-		if (current + 1 == SCREEN_HEART) {
-			heart_measure_start();
-		}
 		show((current + 1) % SCREEN_COUNT);
 	} else {
 		light_up();

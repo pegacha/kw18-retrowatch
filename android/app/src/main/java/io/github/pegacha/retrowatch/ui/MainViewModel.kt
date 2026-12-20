@@ -195,12 +195,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun useBuiltInFace() {
+    /**
+     * Puts the watch's own face back, in the colours of [settings], which are saved. The watch
+     * ignores colours while a face the app sent is drawn, so the face goes back first.
+     */
+    fun putOriginalFace(settings: WatchSettings, takesFaces: Boolean) {
         if (_faceSend.value.sending) return
         viewModelScope.launch {
-            val done = watchManager.useBuiltInFace()
-            _faceSend.value = FaceSendState(message = if (done) "The watch shows its built-in face again." else "The watch didn't answer.")
+            val done = !takesFaces || watchManager.useBuiltInFace()
+            settingsSync.save(settings)
+            _faceSend.value = FaceSendState(message = if (done) "On the watch now." else "The watch didn't answer.")
         }
+    }
+
+    /** Saves [settings] and sends the face they describe. */
+    fun putTemplateFace(settings: WatchSettings) {
+        settingsSync.save(settings)
+        sendFace(settings.faceDesign)
     }
 
     fun restartWatch() = watchManager.restartWatch()

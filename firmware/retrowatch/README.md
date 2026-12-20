@@ -7,8 +7,8 @@ device-info reply. The stock firmware reports 2806. Our images report
 something below 100: the dumper 1, RetroWatch `FIRMWARE_VERSION` from
 `version.h`. Features only RetroWatch has are offered only while it runs.
 
-What it does so far (version 31, the published image, not
-yet on the watch; 27 is kept there since 2026-12-18, 28 ran on trial; 11,
+What it does so far (version 32; 31 went on the watch on 2026-12-20; 27
+was kept before it, 28 ran on trial; 11,
 13, 15 and 17 to 26 ran before it, 22 and 25 kept):
 
 - the display: the 160 × 80 pixels the stock firmware uses, a 10 ms pulse
@@ -28,7 +28,9 @@ yet on the watch; 27 is kept there since 2026-12-18, 28 ran on trial; 11,
 - the battery level, measured as the stock firmware measures it (`battery.c`);
 - steps, from the accelerometer (an SC7A20 on I2C, `accel.c`) through our
   own step counter (`pedometer.c`), counted from midnight;
-- the button (PC7) and the touch key (PC2), and the charger input (PB2):
+- the button (PC7) and the touch key (PC2), and the charger input (PB2,
+  high on the charger; up to 31 it was read the other way round, so the bolt
+  showed when the watch came off the charger):
   being put on the charger shows a lightning bolt over the whole screen
   for 3 s (from 23);
 - the stock command channel, and the maintenance commands our images share
@@ -62,8 +64,8 @@ yet on the watch; 27 is kept there since 2026-12-18, 28 ran on trial; 11,
   - the **disconnect alert**, when on in the app: "PHONE LOST" and three
     buzzes once the phone has been gone 10 s, outside do not disturb;
   - the **screen-on time** from the app, 5 to 30 s (`2A 01 seconds`).
-- from 29, **heart rate** (`heart.c`, `heart_rate.c`): a heart-rate screen
-  after the face starts a 30 s measurement (lit while it runs, "KEEP
+- from 29, **heart rate** (`heart.c`, `heart_rate.c`): on the heart-rate
+  screen (from 32, a 3 s hold there; up to 31, arriving there) a 30 s measurement (lit while it runs, "KEEP
   STILL"), then shows the result or NO READING; the app's "Measure now"
   (`38 01 seconds`) starts one too and gets `38 01 seconds bpm 0 0 0` every
   few seconds (0 until there is a reading; blood pressure and SpO₂ aren't

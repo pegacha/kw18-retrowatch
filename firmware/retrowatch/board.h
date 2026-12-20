@@ -15,7 +15,7 @@
 // Inputs.
 #define PIN_BUTTON         GPIO_PC7   // low while pressed. Also the SWS debug pin, so it's only read, never set up (sleep sets only its wake bits)
 #define PIN_TOUCH          GPIO_PC2   // high while touched
-#define PIN_CHARGER        GPIO_PB2   // low while on the charger
+#define PIN_CHARGER        GPIO_PB2   // high while on the charger (seen on RetroWatch 31, 2026-12-20)
 
 // Sensors, as the stock firmware 2806 uses them (see the "Stock Watch Faces"
 // and Hardware notes).

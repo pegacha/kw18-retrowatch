@@ -56,6 +56,8 @@ data class WatchSettings(
     val faceColour: Int = FaceCommands.DEFAULT_MAIN_COLOUR,
     /** RetroWatch only: the face's background colour, RGB888. */
     val faceBackground: Int = FaceCommands.DEFAULT_BACKGROUND,
+    /** The watch's built-in face (the stock look, in [faceColour] and [faceBackground]), or [faceDesign]. */
+    val originalFace: Boolean = true,
     /** RetroWatch 31 and later: the face made from a template; sent only when asked. */
     val faceDesign: FaceDesign = FaceDesign(),
 ) {
