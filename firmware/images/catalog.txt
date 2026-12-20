@@ -3,6 +3,6 @@
 # kind is stock, dumper or retrowatch; path is from the repository root.
 # Sizes and hashes are filled in by update_catalog.py: run it after
 # replacing an image.
-retrowatch 32 103988 9fe6a6df8f5ca9c538bfbdc0e19458df1f77a63f4cb9da16cb095fbd20600221 firmware/images/kw18-retrowatch-32.bin
+retrowatch 32 103988 426b130f23800708d7e54842350ea253d98c8a443a5c319577e290805070475f firmware/images/kw18-retrowatch-32.bin
 stock 2806 113140 96a9a5c8d9076f55b0681427260a16bba723262fe9a75991fac1b95b776d11f1 firmware/stock/kw18-stock-2806-update.bin
 dumper 2 62868 aa6d4b75c39dcaedd3c5a568f917e1586eea1fdee3c60b9348254e4f0cea5e23 firmware/images/kw18-dumper-2.bin

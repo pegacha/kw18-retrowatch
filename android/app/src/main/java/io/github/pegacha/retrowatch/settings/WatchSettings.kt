@@ -9,6 +9,7 @@ import io.github.pegacha.retrowatch.protocol.TimeWindow
 import io.github.pegacha.retrowatch.protocol.UserProfile
 import io.github.pegacha.retrowatch.protocol.WatchCommands
 import io.github.pegacha.retrowatch.protocol.WatchLanguage
+import io.github.pegacha.retrowatch.protocol.WatchScreen
 import java.time.DayOfWeek
 import java.time.LocalTime
 import java.util.Locale
@@ -56,6 +57,8 @@ data class WatchSettings(
     val faceColour: Int = FaceCommands.DEFAULT_MAIN_COLOUR,
     /** RetroWatch only: the face's background colour, RGB888. */
     val faceBackground: Int = FaceCommands.DEFAULT_BACKGROUND,
+    /** RetroWatch 32 and later: the screens the button steps through; the face is always one. */
+    val screens: Set<WatchScreen> = WatchScreen.entries.toSet() - WatchScreen.INFO,
     /** The watch's built-in face (the stock look, in [faceColour] and [faceBackground]), or [faceDesign]. */
     val originalFace: Boolean = true,
     /** RetroWatch 31 and later: the face made from a template; sent only when asked. */
@@ -86,6 +89,7 @@ data class WatchSettings(
         add(WatchCommands.userProfile(profile))
         ownAlarms.forEach { addAll(WatchCommands.alarm(it)) }
         if (retroWatch) {
+            add(WatchCommands.screens(screens))
             add(FaceCommands.setColours(mapOf(FaceCommands.BACKGROUND to faceBackground, FaceCommands.MAIN_COLOUR to faceColour)))
         }
     }

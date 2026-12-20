@@ -462,6 +462,7 @@ RetroWatch's own:
 | `7B` | the face is all there: check it and draw it | `7B 00`; or 5 for missing bytes, 6 + the face's error (`face.h`) for a face that doesn't check out |
 | `7C` | which face is drawn | `7C 01` for one the app sent, `7C 00` for the built-in one |
 | `7D` | back to the built-in face; the stored ones are marked unusable | `7D` |
+| `7E` | the screens a press steps through (from 32): `7E 01 mask(2)`, bit n for screen n from the face (0) to info (9): activity 1, sleep 2, heart rate 3, messages 4, music 5, find phone 6, stopwatch 7, power 8. The face is always on; kept with the settings. `7E 00` asks | `7E mask(2)` |
 
 ## Building
 

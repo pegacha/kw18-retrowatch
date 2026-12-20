@@ -13,6 +13,7 @@ import io.github.pegacha.retrowatch.protocol.TextEffect
 import io.github.pegacha.retrowatch.protocol.TimeWindow
 import io.github.pegacha.retrowatch.protocol.UserProfile
 import io.github.pegacha.retrowatch.protocol.WatchLanguage
+import io.github.pegacha.retrowatch.protocol.WatchScreen
 import java.time.DayOfWeek
 import java.time.LocalTime
 import org.json.JSONArray
@@ -62,6 +63,7 @@ class WatchSettingsStore(context: Context) {
         put("autoMeasure", settings.autoMeasure)
         put("faceColour", settings.faceColour)
         put("faceBackground", settings.faceBackground)
+        put("screens", JSONArray(settings.screens.map { it.name }))
         put("originalFace", settings.originalFace)
         put("faceDesign", settings.faceDesign.toJson())
         put("alarms", JSONArray(settings.alarms.map { alarm ->
@@ -101,6 +103,9 @@ class WatchSettingsStore(context: Context) {
             autoMeasure = json.optBoolean("autoMeasure", defaults.autoMeasure),
             faceColour = json.optInt("faceColour", defaults.faceColour),
             faceBackground = json.optInt("faceBackground", defaults.faceBackground),
+            screens = json.optJSONArray("screens")
+                ?.let { array -> (0 until array.length()).mapNotNull { i -> WatchScreen.entries.firstOrNull { it.name == array.getString(i) } } }
+                ?.toSet() ?: defaults.screens,
             originalFace = json.optBoolean("originalFace", defaults.originalFace),
             faceDesign = json.optJSONObject("faceDesign")?.toFaceDesign() ?: defaults.faceDesign,
             screenOnSeconds = json.optInt("screenOnSeconds", defaults.screenOnSeconds),

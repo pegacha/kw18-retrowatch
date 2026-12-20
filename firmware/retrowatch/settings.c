@@ -36,6 +36,8 @@ static int setting_key(const u8 *packet, int length)
 	case 0x31:  // breathing reminders
 	case 0x70:  // the face's colours (ours)
 		return packet[0] << 8;
+	case 0x7E:  // the screens a press steps through (ours): 7E 01 mask sets, 7E 00 asks
+		return length >= 4 && packet[1] == 1 ? 0x7E00 : -1;
 	case 0x0D:  // an alarm, and its label: one of each per slot
 	case 0x1C:
 		return length > 1 && packet[1] < ALARM_SLOTS ? packet[0] << 8 | packet[1] : -1;

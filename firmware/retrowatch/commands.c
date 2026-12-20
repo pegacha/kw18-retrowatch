@@ -69,6 +69,7 @@ enum opcode {
 	OP_FACE_END         = 0x7B,  // ours: check the face and draw it
 	OP_FACE_INFO        = 0x7C,  // ours: which face is drawn
 	OP_FACE_RESET       = 0x7D,  // ours: back to the built-in face
+	OP_SCREENS          = 0x7E,  // ours: 7E 01 mask(2) sets the screens a press steps through; 7E 00 asks
 };
 
 // OP_FACE_COLOURS: up to this many (index, r, g, b) after the count.
@@ -509,6 +510,15 @@ void commands_handle(const u8 *data, int length)
 	case OP_FACE_DATA:        handle_face_data(data, length); break;
 	case OP_FACE_END:         handle_face_end(); break;
 	case OP_FACE_RESET:       handle_face_reset(); break;
+	case OP_SCREENS: {
+		if (length >= 4 && data[1] == 1) {
+			screens_set_shown(data[2] | data[3] << 8);
+		}
+		u16 shown = screens_shown_mask();
+		u8 packet[PACKET_SIZE] = {OP_SCREENS, shown & 0xFF, shown >> 8};
+		send_packet(packet);
+		break;
+	}
 	case OP_FACE_INFO: {
 		u8 packet[PACKET_SIZE] = {OP_FACE_INFO, face_store_in_use()};
 		send_packet(packet);

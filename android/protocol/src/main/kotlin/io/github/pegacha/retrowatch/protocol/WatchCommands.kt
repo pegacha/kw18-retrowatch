@@ -41,6 +41,15 @@ object WatchCommands {
 
     fun findWatch(enabled: Boolean): ByteArray = packet(Opcode.FIND_WATCH, if (enabled) 1 else 0)
 
+    /**
+     * RetroWatch 32 and later: the screens the watch's button steps through, `7E 01 mask(2)`,
+     * bit n for [WatchScreen] n. The face is always among them.
+     */
+    fun screens(shown: Set<WatchScreen>): ByteArray {
+        val mask = (shown + WatchScreen.FACE).sumOf { 1 shl it.ordinal }
+        return packet(Opcode.SCREENS, 1, mask, mask shr 8)
+    }
+
     /** Opens or closes the watch's camera screen; a press there asks the app for a photo. */
     fun cameraMode(open: Boolean): ByteArray = packet(Opcode.CAMERA_MODE, open.toBit())
 

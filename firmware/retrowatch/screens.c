@@ -93,6 +93,8 @@ enum screen {
 	SCREEN_COUNT,
 };
 
+#define SCREENS_ALL ((1u << SCREEN_COUNT) - 1)
+
 // The power screen's menu, once a hold has opened it.
 enum power_choice {
 	POWER_NO_MENU = -1,
@@ -141,6 +143,7 @@ static int switch_off_after_overlay;
 static u32 goal_day = 0xFFFFFFFF;
 static int goal_done;
 static int heart_tried;        // a measurement was started from the watch
+static u16 screens_shown = SCREENS_ALL;  // one bit per screen; the face always
 static int call_came;          // a call came in: a hold rejects it for a while
 static u32 call_came_at;
 static int background_changed;
@@ -944,6 +947,18 @@ static int on_a_call(void)
 	       && wall_clock_uptime() - call_came_at < CALL_REJECT_S;
 }
 
+// The next screen a press goes to: the next one switched on.
+static enum screen next_screen(enum screen from)
+{
+	for (int step = 1; step < SCREEN_COUNT; ++step) {
+		enum screen screen = (from + step) % SCREEN_COUNT;
+		if (screens_shown & (1u << screen)) {
+			return screen;
+		}
+	}
+	return SCREEN_CLOCK;
+}
+
 static void leave_modes(void)
 {
 	reading = 0;
@@ -1122,7 +1137,7 @@ static void handle_input(enum input_event event)
 	} else if (event == INPUT_PRESS) {
 		leave_modes();
 		stop_phone_ringing();
-		show((current + 1) % SCREEN_COUNT);
+		show(next_screen(current));
 	} else {
 		light_up();
 	}
@@ -1379,6 +1394,16 @@ void screens_set_lit_seconds(int seconds)
 void screens_wake(void)
 {
 	wake_wanted = 1;
+}
+
+void screens_set_shown(u16 mask)
+{
+	screens_shown = (mask & SCREENS_ALL) | 1u << SCREEN_CLOCK;
+}
+
+u16 screens_shown_mask(void)
+{
+	return screens_shown;
 }
 
 void screens_camera(int open)

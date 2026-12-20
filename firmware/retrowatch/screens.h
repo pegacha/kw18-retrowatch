@@ -59,6 +59,12 @@ void screens_wake(void);
 // The app opens (1) or closes (0) its camera screen (opcode 0x07).
 void screens_camera(int open);
 
+// Which screens a press steps through (our opcode 0x7E): bit n for screen n
+// in the order above, from the face (0) to info (9). The face is always on;
+// a message still shows itself when it comes, whatever the bits say.
+void screens_set_shown(u16 mask);
+u16 screens_shown_mask(void);
+
 // Runs the display's whole set-up again, then redraws: a test for a blank
 // screen (command 71 01).
 void screens_set_up_display_again(void);

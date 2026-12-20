@@ -32,7 +32,10 @@ enum class Opcode(val code: Int) {
     BREATHING_REMINDERS(0x31),
     HEART_RATE_ALARM(0x32),
     MUSIC_CONTROL(0x33),
-    LIVE_READINGS(0x38);
+    LIVE_READINGS(0x38),
+
+    /** RetroWatch's own: the screens its button steps through. */
+    SCREENS(0x7E);
 
     companion object {
         /** A reply with this bit set means the command failed or had no data. */
@@ -74,4 +77,18 @@ enum class NotificationType(val code: Int) {
 
     /** What the vendor app sends for any other app. */
     OTHER(100),
+}
+
+/** RetroWatch's screens, in the order its button steps through them (the bit each has in 7E). */
+enum class WatchScreen(val label: String) {
+    FACE("Face"),
+    ACTIVITY("Activity: steps, distance, kcal, goal"),
+    SLEEP("Sleep"),
+    HEART_RATE("Heart rate"),
+    MESSAGES("Messages"),
+    MUSIC("Music"),
+    FIND_PHONE("Find phone"),
+    STOPWATCH("Stopwatch"),
+    POWER("Power: switch off, restart"),
+    INFO("Info: firmware, battery, sensors"),
 }

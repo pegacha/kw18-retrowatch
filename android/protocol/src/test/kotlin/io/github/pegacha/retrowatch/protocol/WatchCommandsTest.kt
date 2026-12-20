@@ -22,6 +22,14 @@ class WatchCommandsTest {
     }
 
     @Test
+    fun screensAreBitsWithTheFaceAlwaysOn() {
+        // Heart rate (3) and the stopwatch (7), and the face (0) whatever.
+        val packet = WatchCommands.screens(setOf(WatchScreen.HEART_RATE, WatchScreen.STOPWATCH))
+        assertEquals("7E 01 89 00" + " 00".repeat(16), packet.toHex())
+        assertEquals("7E 01 FF 03" + " 00".repeat(16), WatchCommands.screens(WatchScreen.entries.toSet()).toHex())
+    }
+
+    @Test
     fun restartClearDataAndCamera() {
         assertEquals("0E 01" + " 00".repeat(18), WatchCommands.restart().toHex())
         assertEquals("0E 02" + " 00".repeat(18), WatchCommands.clearData().toHex())

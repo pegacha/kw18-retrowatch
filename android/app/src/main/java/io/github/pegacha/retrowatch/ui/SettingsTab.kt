@@ -52,6 +52,7 @@ import io.github.pegacha.retrowatch.protocol.FaceTransfer
 import io.github.pegacha.retrowatch.protocol.TimeWindow
 import io.github.pegacha.retrowatch.protocol.WatchCommands
 import io.github.pegacha.retrowatch.protocol.WatchLanguage
+import io.github.pegacha.retrowatch.protocol.WatchScreen
 import io.github.pegacha.retrowatch.settings.ScheduledSwitch
 import io.github.pegacha.retrowatch.settings.WatchSettings
 import io.github.pegacha.retrowatch.update.UpdateState
@@ -64,7 +65,8 @@ import kotlin.math.roundToInt
 
 /** The pages the Settings tab opens from its list. */
 private enum class SettingsPage(val title: String, @DrawableRes val icon: Int, val summary: String) {
-    WATCH_FACE("Watch face", R.drawable.ic_tab_watch, "The RetroWatch face's colours"),
+    WATCH_FACE("Watch face", R.drawable.ic_tab_watch, "The original face, or one of the templates"),
+    SCREENS("Watch screens", R.drawable.ic_display, "Which screens the button steps through"),
     DISPLAY("Time and display", R.drawable.ic_display, "Clock format, language, screen time, raise to wake"),
     ALARMS("Alarms", R.drawable.ic_alarms, "The watch's alarms, and Sleep as Android's"),
     REMINDERS("Reminders", R.drawable.ic_reminders, "Move, drink water, take a breath"),
@@ -135,6 +137,7 @@ fun SettingsTab(viewModel: MainViewModel, modifier: Modifier, onOpenAppearance: 
                                 }
                             },
                         )
+                        SettingsPage.SCREENS -> ScreensPage(draft, onChange)
                         SettingsPage.DISPLAY -> DisplayPage(draft, onChange)
                         SettingsPage.ALARMS -> AlarmsPage(draft, onChange)
                         SettingsPage.REMINDERS -> RemindersPage(draft, onChange)
@@ -158,8 +161,11 @@ private fun SettingsList(
     onOpenFirmware: () -> Unit,
 ) {
     Section(title = "Watch", icon = R.drawable.ic_tab_watch) {
-        // The stock firmware's faces can't change colour.
-        if (runningRetroWatch) PageRow(SettingsPage.WATCH_FACE, onOpen)
+        // The stock firmware's faces can't change, nor its screens.
+        if (runningRetroWatch) {
+            PageRow(SettingsPage.WATCH_FACE, onOpen)
+            PageRow(SettingsPage.SCREENS, onOpen)
+        }
         WATCH_PAGES.forEach { PageRow(it, onOpen) }
     }
     Section(title = "This app", icon = R.drawable.ic_tab_settings) {
@@ -218,6 +224,24 @@ private fun WatchNameDialog(name: String, onDone: (String) -> Unit, onDismiss: (
         confirmButton = { TextButton(onClick = { onDone(typed) }) { Text("OK") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+/** Which screens the watch's button steps through; the face is always there. */
+@Composable
+private fun ScreensPage(settings: WatchSettings, onChange: (WatchSettings) -> Unit) {
+    Section(title = "Screens", icon = R.drawable.ic_display) {
+        Text(
+            "A press of the watch's button goes to the next screen that's on. The face is always there, and a " +
+                "message still shows itself when it comes.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        for (screen in WatchScreen.entries.drop(1)) {
+            SwitchRow(screen.label, screen in settings.screens) { on ->
+                onChange(settings.copy(screens = if (on) settings.screens + screen else settings.screens - screen))
+            }
+        }
+        Text("Needs RetroWatch 32 or later on the watch.", style = MaterialTheme.typography.bodySmall)
+    }
 }
 
 /** A slider that saves when it's let go, so dragging doesn't send a packet per step. */

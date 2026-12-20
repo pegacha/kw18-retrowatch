@@ -63,8 +63,15 @@ static void test_kept_and_replaced(void)
 	settings_remember(time_sync, sizeof time_sync);
 	settings_remember(screen20, sizeof screen20);
 
+	const u8 screens_set[4] = {0x7E, 1, 0x19, 0x00};
+	const u8 screens_ask[4] = {0x7E, 0, 0, 0};
+	settings_remember(screens_set, sizeof screens_set);
+	settings_remember(screens_ask, sizeof screens_ask);
+
 	restart_and_replay();
-	check(replayed_count == 3, "three settings are kept");
+	check(replayed_count == 4, "four settings are kept");
+	check(replayed_has(screens_set, sizeof screens_set), "the screens chosen are kept");
+	check(!replayed_has(screens_ask, sizeof screens_ask), "asking for the screens isn't a setting");
 	check(replayed_has(alarm0, sizeof alarm0) && replayed_has(alarm1, sizeof alarm1), "each alarm slot is kept");
 	check(replayed_has(screen20, sizeof screen20) && !replayed_has(screen10, sizeof screen10),
 	      "the newer screen-on time replaces the older");
