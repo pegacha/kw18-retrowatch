@@ -34,8 +34,9 @@ static u8 incoming_id;
 static int is_new;
 static int count;
 
-// The message last read back, and which it is (-1 for none).
+// The message last read back, where it is, and which it is (-1 for none).
 static message_t shown;
+static u32 shown_record;
 static int shown_index = -1;
 
 // UTF-8 decoding state, kept between packets: a character may be split.
@@ -211,10 +212,19 @@ const message_t *messages_get(int index)
 	shown.type = head[AT_TYPE];
 	shown.length = head[AT_LENGTH] <= MESSAGE_MAX_TEXT ? head[AT_LENGTH] : 0;
 	shown.time = head[AT_TIME] | head[AT_TIME + 1] << 8 | (u32)head[AT_TIME + 2] << 16 | (u32)head[AT_TIME + 3] << 24;
-	records_read(record, AT_TEXT, shown.text, shown.length);
-	shown.text[shown.length] = 0;
+	shown_record = record;
 	shown_index = index;
 	return &shown;
+}
+
+char messages_char(int at)
+{
+	if (shown_index < 0 || at < 0 || at >= shown.length) {
+		return 0;
+	}
+	char c;
+	records_read(shown_record, AT_TEXT + at, &c, 1);
+	return c;
 }
 
 int messages_clear(void)

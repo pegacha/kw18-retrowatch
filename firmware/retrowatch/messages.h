@@ -15,11 +15,11 @@
 #define MESSAGES_FIRST_SECTOR 0x7A000
 #define MESSAGES_SECTORS      2
 
+// A message's particulars. Its text stays in flash: messages_char reads it.
 typedef struct {
-	u8 type;                          // the app's NotificationType code
-	u8 length;
-	u32 time;                         // when it came, local seconds; 0 if the clock wasn't set
-	char text[MESSAGE_MAX_TEXT + 1];  // printable ASCII, accents dropped
+	u8 type;      // the app's NotificationType code
+	u8 length;    // of the text: printable ASCII, accents dropped
+	u32 time;     // when it came, local seconds; 0 if the clock wasn't set
 } message_t;
 
 void messages_init(void);
@@ -32,9 +32,13 @@ int messages_take_new(void);
 // How many can be read again, up to MESSAGES_KEPT.
 int messages_count(void);
 
-// Message `index` counted back from the newest (0), read into a buffer that
-// the next call reuses; NULL if there is none.
+// Message `index` counted back from the newest (0), into a buffer that the
+// next call reuses; NULL if there is none.
 const message_t *messages_get(int index);
+
+// Character `at` of the text of the message messages_get returned last; 0
+// past its end.
+char messages_char(int at);
 
 // Forgets them all (the app's "clear data").
 int messages_clear(void);

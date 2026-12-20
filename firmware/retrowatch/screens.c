@@ -282,39 +282,41 @@ static __attribute__((noinline)) void draw_clock(int everything)
 	face_draw(&values, everything);
 }
 
-// Copies the next line of `text` from `start` into `line` (up to `columns`
-// characters, broken at a space where it can be) and returns where the line
-// after it starts.
-static int next_line(const char *text, int start, char *line, int columns)
+// Copies the next line of the message messages_get returned last, from
+// character `start`, into `line` (up to `columns` characters, broken at a
+// space where it can be), and returns where the line after it starts. The
+// text is read from flash a character at a time (messages.h).
+static int next_line(int start, char *line, int columns)
 {
-	while (text[start] == ' ') {
+	while (messages_char(start) == ' ') {
 		++start;
 	}
 	int length = 0;
-	while (text[start + length] && length < columns) {
+	while (length < columns && messages_char(start + length)) {
+		line[length] = messages_char(start + length);
 		++length;
 	}
-	if (text[start + length] && text[start + length] != ' ') {
+	char after = messages_char(start + length);
+	if (after && after != ' ') {
 		int space = length;
-		while (space > 0 && text[start + space] != ' ') {
+		while (space > 0 && messages_char(start + space) != ' ') {
 			--space;
 		}
 		if (space > 0) {
 			length = space;
 		}
 	}
-	memcpy(line, text + start, length);
 	line[length] = 0;
 	return start + length;
 }
 
-static int count_pages(const char *text)
+static int count_pages(void)
 {
 	char line[MESSAGE_COLUMNS + 1];
 	int lines = 0;
 	int start = 0;
 	for (;;) {
-		start = next_line(text, start, line, MESSAGE_COLUMNS);
+		start = next_line(start, line, MESSAGE_COLUMNS);
 		if (!line[0]) {
 			break;
 		}
@@ -369,7 +371,7 @@ static __attribute__((noinline)) void draw_message(void)
 		return;
 	}
 
-	int pages = count_pages(message->text);
+	int pages = count_pages();
 	if (message_page >= pages) {
 		message_page = 0;
 	}
@@ -384,10 +386,10 @@ static __attribute__((noinline)) void draw_message(void)
 	int start = 0;
 	char line[MESSAGE_COLUMNS + 1];
 	for (int i = 0; i < message_page * MESSAGE_ROWS; ++i) {
-		start = next_line(message->text, start, line, MESSAGE_COLUMNS);
+		start = next_line(start, line, MESSAGE_COLUMNS);
 	}
 	for (int row = 0; row < MESSAGE_ROWS; ++row) {
-		start = next_line(message->text, start, line, MESSAGE_COLUMNS);
+		start = next_line(start, line, MESSAGE_COLUMNS);
 		draw_field(2 + row, 4, MESSAGE_TOP + row * MESSAGE_LINE, line, TEXT, 2);
 	}
 }
@@ -886,12 +888,12 @@ static void draw_alarm(int slot)
 	*end++ = ':';
 	add_two_digits(end, now.minute);
 	lcd_draw_text(centred(5, 4), 6, time, ACCENT, BACKGROUND, 4);
-	const char *label = schedule_alarm_label(slot);
-	int length = strlen(label);
-	if (length == 0) {
-		label = "ALARM";
-		length = 5;
+	char label[SCHEDULE_LABEL_LENGTH + 1];
+	schedule_alarm_label(slot, label);
+	if (!label[0]) {
+		memcpy(label, "ALARM", 6);
 	}
+	int length = strlen(label);
 	lcd_draw_text(centred(length, 2), 52, label, TEXT, BACKGROUND, 2);
 }
 
@@ -994,7 +996,7 @@ static void switch_on(void)
 static void next_message_page(void)
 {
 	const message_t *message = messages_get(reading_index);
-	if (message && ++message_page < count_pages(message->text)) {
+	if (message && ++message_page < count_pages()) {
 		return;
 	}
 	message_page = 0;

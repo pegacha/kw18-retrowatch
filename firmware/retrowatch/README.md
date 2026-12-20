@@ -123,7 +123,10 @@ was kept before it, 28 ran on trial; 11,
 
 From 30 a restart keeps the settings, the weather, the messages and the
 history (above); the clock and the slot under way are lost until the app
-connects. Up to 29 all of it was in RAM only.
+connects. Up to 29 all of it was in RAM only. From 32 nothing kept in flash
+is copied into RAM as well: a message is drawn by reading its text from
+flash, and the schedule reads the alarms, reminders and windows from the
+settings each time it checks them (the stack is RAM's tightest part).
 
 | File | What |
 |---|---|

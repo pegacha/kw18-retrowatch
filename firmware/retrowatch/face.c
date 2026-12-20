@@ -87,7 +87,6 @@ enum source {
 
 #define NO_COLOUR   0xFF
 #define HIDDEN      0x80000000u
-#define NOT_DRAWN   0xFFFFFFFFu
 #define MAX_VALUE   999999
 #define FULL_TURN   1440  // quarter degrees
 
@@ -148,7 +147,7 @@ static int colour_count;
 static u32 assets_at;
 static u32 elements_at;
 static u16 colours[FACE_MAX_COLOURS];
-static u32 drawn[FACE_MAX_ELEMENTS];
+static u16 drawn[FACE_MAX_ELEMENTS];  // each element's key as drawn (short_key)
 
 // While checking, the face being checked is read instead.
 static const u8 *read_memory;
@@ -330,9 +329,9 @@ static u32 element_key(const element_t *e, const face_values_t *v)
 	}
 	case TYPE_TEMPERATURE:
 		if (!v->has_weather) {
-			return 0x10000 | v->fahrenheit;
+			return 0x200 | v->fahrenheit;
 		}
-		return (u32)(shown_temperature(v) & 0xFFFF) << 1 | v->fahrenheit;
+		return (u32)(shown_temperature(v) & 0xFF) << 1 | v->fahrenheit;
 	case TYPE_HAND:
 		return value * 360 / get16(e->p + 3) % 360;  // value is at most 999999: no wrap
 	case TYPE_ARC: {
@@ -462,7 +461,7 @@ static __attribute__((noinline)) void element_area(const element_t *e, u32 key, 
 		temperature_area(e, out);
 		break;
 	case TYPE_HAND:
-		hand_area(e, key == HIDDEN || key == NOT_DRAWN ? 0 : (int)key, out);
+		hand_area(e, key < 360 ? (int)key : 0, out);  // hidden or not drawn: anything past a turn
 		break;
 	case TYPE_ARC:
 		out->x0 = e->x - e->p[0];
@@ -1017,6 +1016,22 @@ u16 face_background(void)
 	return loaded ? colours[0] : LCD_BLACK;
 }
 
+// An element's key in 16 bits, kept for each one drawn. A hand's angle and
+// the other small keys stay as they are; a large number is folded, which can
+// only miss a redraw if it lands on the same 16 bits between two of them.
+// The top two are kept for hidden and for not drawn at all.
+#define SHORT_HIDDEN     0xFFFE
+#define SHORT_NOT_DRAWN  0xFFFF
+
+static u16 short_key(u32 key)
+{
+	if (key == HIDDEN) {
+		return SHORT_HIDDEN;
+	}
+	u16 folded = (u16)(key ^ key >> 16);
+	return folded >= SHORT_HIDDEN ? folded - 2 : folded;
+}
+
 // If element i shows something else now: where it was and where it is, and
 // it's marked as drawn.
 static __attribute__((noinline)) int changed_area(int i, const face_values_t *values, area_t *area)
@@ -1024,16 +1039,16 @@ static __attribute__((noinline)) int changed_area(int i, const face_values_t *va
 	element_t e;
 	read_element(elements_at, i, &e);
 	u32 key = element_key(&e, values);
-	if (key == drawn[i]) {
+	if (short_key(key) == drawn[i]) {
 		return 0;
 	}
 	element_area(&e, key, area);
-	if (drawn[i] != NOT_DRAWN) {
+	if (drawn[i] != SHORT_NOT_DRAWN) {
 		area_t before;
 		element_area(&e, drawn[i], &before);
 		grow(area, before.x0, before.y0, before.x1, before.y1);
 	}
-	drawn[i] = key;
+	drawn[i] = short_key(key);
 	return 1;
 }
 
@@ -1050,7 +1065,7 @@ void face_draw(const face_values_t *values, int everything)
 		for (int i = 0; i < element_count; ++i) {
 			element_t e;
 			read_element(elements_at, i, &e);
-			drawn[i] = element_key(&e, values);
+			drawn[i] = short_key(element_key(&e, values));
 		}
 		return;
 	}

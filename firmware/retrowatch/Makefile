@@ -74,7 +74,7 @@ test:
 	$(BUILD_DIR)/test_pedometer
 	$(HOST_CC) -I $(COMMON) -o $(BUILD_DIR)/test_power test/test_power.c power.c
 	$(BUILD_DIR)/test_power
-	$(HOST_CC) -o $(BUILD_DIR)/test_schedule test/test_schedule.c schedule.c
+	$(HOST_CC) -o $(BUILD_DIR)/test_schedule test/test_schedule.c schedule.c settings.c records.c test/flash_sim.c
 	$(BUILD_DIR)/test_schedule
 	$(HOST_CC) -o $(BUILD_DIR)/test_raise test/test_raise.c raise.c
 	$(BUILD_DIR)/test_raise

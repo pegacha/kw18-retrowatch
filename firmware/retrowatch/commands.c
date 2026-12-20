@@ -488,14 +488,15 @@ void commands_handle(const u8 *data, int length)
 		break;
 	case OP_CURRENT_ACTIVITY: reply_current_activity(); break;
 	case OP_FIND_WATCH:       screens_find_watch(length > 1 && data[1] == 1); break;
-	case OP_MOVE_REMINDER:    schedule_set_move(data, length); break;
 	case OP_SLEEP_WINDOW:     history_set_sleep_window(data, length); break;
-	case OP_ALARM:            schedule_set_alarm(data, length); break;
-	case OP_ALARM_LABEL:      schedule_set_alarm_label(data, length); break;
-	case OP_RAISE_TO_WAKE:    schedule_set_raise(data, length); break;
-	case OP_DO_NOT_DISTURB:   schedule_set_quiet(data, length); break;
-	case OP_WATER_REMINDERS:  schedule_set_water(data, length); break;
-	case OP_BREATHING:        schedule_set_breathing(data, length); break;
+	case OP_MOVE_REMINDER:
+	case OP_ALARM:
+	case OP_ALARM_LABEL:
+	case OP_RAISE_TO_WAKE:
+	case OP_DO_NOT_DISTURB:
+	case OP_WATER_REMINDERS:
+	case OP_BREATHING:
+		break;  // kept by settings_remember below; schedule.c reads them from there
 	case OP_DISCONNECT_ALERT: disconnect_alert = length > 1 && data[1] == 1; break;
 	case OP_SCREEN_ON_TIME:
 		if (length > 2 && data[1] == 1) {

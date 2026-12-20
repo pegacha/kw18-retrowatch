@@ -6,7 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "flash_sim.h"
 #include "schedule.h"
+#include "settings.h"
 
 static int failures;
 
@@ -16,6 +18,14 @@ static void check(int ok, const char *what)
 	if (!ok) {
 		++failures;
 	}
+}
+
+// A watch with no settings yet: the schedule reads them from a simulated flash.
+static void fresh(void)
+{
+	flash_sim_erase_all();
+	settings_init();
+	schedule_init();
 }
 
 static wall_time_t at(int weekday, int hour, int minute)
@@ -33,24 +43,20 @@ static void set_alarm(int slot, int type, int hour, int minute, const char *days
 		p[5 + d] = days[d] == 'x';
 	}
 	p[12] = (u8)once;
-	schedule_set_alarm(p, sizeof p);
+	settings_remember(p, sizeof p);
 }
 
 static void set_window(u8 opcode, int on, int sh, int sm, int eh, int em)
 {
 	u8 p[20] = {opcode, (u8)on, (u8)sh, (u8)sm, (u8)eh, (u8)em};
-	if (opcode == 0x21) {
-		schedule_set_quiet(p, sizeof p);
-	} else {
-		schedule_set_raise(p, sizeof p);
-	}
+	settings_remember(p, sizeof p);
 }
 
 // As WatchCommands.sedentaryReminder() builds it.
 static void set_move(int on, int sh, int sm, int eh, int em, int days)
 {
 	u8 p[20] = {0x08, 8, 7, 0, 0, (u8)sh, (u8)sm, (u8)eh, (u8)em, (u8)on, (u8)days};
-	schedule_set_move(p, sizeof p);
+	settings_remember(p, sizeof p);
 }
 
 static enum schedule_event minute(int weekday, int hour, int min, u32 steps, int *slot)
@@ -62,7 +68,7 @@ static enum schedule_event minute(int weekday, int hour, int min, u32 steps, int
 static void test_alarms(void)
 {
 	int slot = -1;
-	schedule_init();
+	fresh();
 	set_alarm(2, 1, 7, 30, ".xxxxx.", 0);  // weekdays
 	check(minute(5, 7, 29, 0, &slot) == SCHEDULE_NOTHING, "alarm: not a minute early");
 	check(minute(5, 7, 30, 0, &slot) == SCHEDULE_ALARM && slot == 2, "alarm: rings on a weekday at its time");
@@ -84,21 +90,31 @@ static void test_alarms(void)
 
 static void test_labels(void)
 {
-	schedule_init();
+	fresh();
 	set_alarm(1, 2, 9, 0, "xxxxxxx", 0);
 	// "Pills é", as Java's UTF-16 with a byte-order mark.
 	u8 p[20] = {0x1C, 1, 0xFE, 0xFF, 0, 'P', 0, 'i', 0, 'l', 0, 'l', 0, 's', 0, ' ', 0, 0xE9};
-	schedule_set_alarm_label(p, sizeof p);
-	check(strcmp(schedule_alarm_label(1), "Pills ?") == 0, "label: ASCII kept, the rest shown as '?'");
+	settings_remember(p, sizeof p);
+	char label[SCHEDULE_LABEL_LENGTH + 1];
+	schedule_alarm_label(1, label);
+	check(strcmp(label, "Pills ?") == 0, "label: ASCII kept, the rest shown as '?'");
 	set_alarm(1, 1, 9, 0, "xxxxxxx", 0);
-	check(schedule_alarm_label(1)[0] == 0, "label: a plain alarm drops it");
-	check(schedule_alarm_label(7)[0] == 0, "label: no such slot gives \"\"");
+	schedule_alarm_label(1, label);
+	check(label[0] == 0, "label: a plain alarm drops it");
+	set_alarm(1, 2, 9, 0, ".......", 1);
+	settings_remember(p, sizeof p);
+	int slot;
+	check(minute(2, 9, 0, 0, &slot) == SCHEDULE_ALARM, "label: a once alarm with a label rings");
+	schedule_alarm_label(1, label);
+	check(strcmp(label, "Pills ?") == 0, "label: and its screen still has the label");
+	schedule_alarm_label(7, label);
+	check(label[0] == 0, "label: no such slot gives \"\"");
 }
 
 static void test_move(void)
 {
 	int slot;
-	schedule_init();
+	fresh();
 	set_move(1, 9, 0, 17, 0, 0x3E);  // weekdays, 9 to 5
 	enum schedule_event last = SCHEDULE_NOTHING;
 	for (int m = 0; m <= 60; ++m) {
@@ -137,7 +153,7 @@ static void test_move(void)
 
 static void test_windows(void)
 {
-	schedule_init();
+	fresh();
 	set_window(0x21, 1, 22, 0, 7, 0);
 	wall_time_t late = at(1, 23, 15), early = at(1, 6, 59), day = at(1, 7, 0);
 	check(schedule_quiet(&late) && schedule_quiet(&early), "quiet: over midnight, both sides");
@@ -163,23 +179,19 @@ static void set_daily(u8 opcode, u8 kind, int on, const int *hhmm, int count)
 		p[3 + 2 * i] = (u8)(hhmm[i] / 100 + 128);
 		p[4 + 2 * i] = (u8)(hhmm[i] % 100);
 	}
-	if (opcode == 0x27) {
-		schedule_set_water(p, sizeof p);
-	} else {
-		schedule_set_breathing(p, sizeof p);
-	}
+	settings_remember(p, sizeof p);
 }
 
 static void test_daily(void)
 {
 	int slot;
-	schedule_init();
+	fresh();
 	const int water_times[] = {900, 1130, 1500};
 	set_daily(0x27, 0, 1, water_times, 3);
 	check(minute(2, 11, 30, 0, &slot) == SCHEDULE_WATER, "water: at one of its times");
 	check(minute(2, 11, 31, 0, &slot) == SCHEDULE_NOTHING, "water: not the minute after");
 	u8 ask[20] = {0x27, 1};
-	schedule_set_water(ask, sizeof ask);
+	settings_remember(ask, sizeof ask);
 	check(minute(2, 15, 0, 0, &slot) == SCHEDULE_WATER, "water: a records request (27 01) changes nothing");
 
 	const int breath_times[] = {1500};
@@ -194,10 +206,29 @@ static void test_daily(void)
 	check(minute(2, 15, 0, 0, &slot) == SCHEDULE_ALARM, "alarms: ring through do not disturb");
 }
 
+// The schedule is read from flash: it's all still there after a restart.
+static void test_after_restart(void)
+{
+	int slot = -1;
+	fresh();
+	set_alarm(3, 1, 6, 45, "xxxxxxx", 0);
+	set_window(0x21, 1, 22, 0, 7, 0);
+	settings_init();  // a restart: nothing in RAM
+	schedule_init();
+	check(minute(2, 6, 45, 0, &slot) == SCHEDULE_ALARM && slot == 3, "after a restart: the alarm still rings");
+	wall_time_t late = at(2, 23, 0);
+	check(schedule_quiet(&late), "after a restart: do not disturb still holds");
+	set_alarm(4, 1, 7, 0, ".......", 1);
+	minute(2, 7, 0, 0, &slot);
+	settings_init();
+	check(minute(3, 7, 0, 0, &slot) == SCHEDULE_NOTHING, "an alarm that rang once stays off after a restart");
+}
+
 int main(void)
 {
 	test_alarms();
 	test_labels();
+	test_after_restart();
 	test_move();
 	test_windows();
 	test_daily();

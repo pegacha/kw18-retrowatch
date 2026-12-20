@@ -10,37 +10,57 @@
 #define MAGIC        0x53455752  // "RWES"
 #define RECORD_SIZE  512
 #define BODY_SIZE    (RECORD_SIZE - RECORDS_HEADER_SIZE)
-#define MAX_PACKET   20
+#define MAX_PACKET   SETTINGS_MAX_PACKET
 #define END          0xFF
 #define ALARM_SLOTS  5
 
 static record_ring_t ring = {MAGIC, SETTINGS_FIRST_SECTOR, RECORD_SIZE, SETTINGS_SECTORS, 0, 0};
 static int replaying;
 
+// `pairs` times as hour and minute from `at`, all in range.
+static int times_ok(const u8 *packet, int length, int at, int pairs)
+{
+	if (length < at + 2 * pairs) {
+		return 0;
+	}
+	for (int i = 0; i < pairs; ++i) {
+		if (packet[at + 2 * i] > 23 || packet[at + 2 * i + 1] > 59) {
+			return 0;
+		}
+	}
+	return 1;
+}
+
 // Which setting a packet sets, so a newer one replaces it; -1 for a packet
-// that sets nothing.
+// that sets nothing, or one with a time out of range (the setting stays as
+// it was, as the stock firmware leaves it).
 static int setting_key(const u8 *packet, int length)
 {
 	if (length < 1 || length > MAX_PACKET) {
 		return -1;
 	}
 	switch (packet[0]) {
+	case 0x08:  // the move reminder: its window from byte 5
+		return times_ok(packet, length, 5, 2) ? 0x0800 : -1;
+	case 0x1B:  // raise to wake, and do not disturb: their windows from byte 2
+	case 0x21:
+		return times_ok(packet, length, 2, 2) ? packet[0] << 8 : -1;
 	case 0x02:  // the profile: height, weight, step goal, units
 	case 0x05:  // the disconnect alert
-	case 0x08:  // the move reminder
 	case 0x09:  // the sleep window
 	case 0x15:  // the hour format
-	case 0x1B:  // raise to wake
-	case 0x21:  // do not disturb
-	case 0x27:  // drink-water reminders
-	case 0x31:  // breathing reminders
 	case 0x70:  // the face's colours (ours)
 		return packet[0] << 8;
 	case 0x7E:  // the screens a press steps through (ours): 7E 01 mask sets, 7E 00 asks
 		return length >= 4 && packet[1] == 1 ? 0x7E00 : -1;
-	case 0x0D:  // an alarm, and its label: one of each per slot
-	case 0x1C:
-		return length > 1 && packet[1] < ALARM_SLOTS ? packet[0] << 8 | packet[1] : -1;
+	case 0x27:  // drink-water reminders: 27 00; 27 01 asks for records instead
+		return length > 2 && packet[1] == 0 ? 0x2700 : -1;
+	case 0x31:  // breathing reminders: 31 01; 31 00 asks for records instead
+		return length > 2 && packet[1] == 1 ? 0x3100 : -1;
+	case 0x0D:  // an alarm: one per slot, its time at bytes 3 and 4
+		return length > 1 && packet[1] < ALARM_SLOTS && times_ok(packet, length, 3, 1) ? 0x0D00 | packet[1] : -1;
+	case 0x1C:  // an alarm's label: one per slot
+		return length > 1 && packet[1] < ALARM_SLOTS ? 0x1C00 | packet[1] : -1;
 	case 0x1D:  // the weather now; the forecast parts aren't kept
 		return length > 2 && packet[1] == 0 && packet[2] == 1 ? 0x1D00 : -1;
 	case 0x2A:  // 2A 01 seconds sets the screen-on time; 2A 00 only asks
@@ -134,6 +154,20 @@ void settings_remember(const u8 *packet, int length)
 		return;
 	}
 	records_commit(&ring, record);
+}
+
+int settings_find(u8 opcode, int slot, u8 packet[SETTINGS_MAX_PACKET])
+{
+	int key = opcode << 8 | ((opcode == 0x0D || opcode == 0x1C) ? slot : 0);
+	u32 offset = 0;
+	int length;
+	while ((length = read_entry(offset, packet)) > 0) {
+		if (setting_key(packet, length) == key) {
+			return length;
+		}
+		offset += 1 + length;
+	}
+	return 0;
 }
 
 int settings_clear(void)
