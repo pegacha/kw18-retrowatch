@@ -467,6 +467,7 @@ private fun AboutPage() {
         Text("RetroWatch is an unofficial app for the KW18 watch. It isn't made by or linked to the watch's maker.")
         CreditLink(APP_ICON_CREDIT, APP_ICON_CREDIT_LINK)
         CreditLink(ICONS_CREDIT, ICONS_CREDIT_LINK)
+        CreditLink(WATCH_ICONS_CREDIT, WATCH_ICONS_CREDIT_LINK)
     }
 }
 
@@ -488,6 +489,8 @@ private const val APP_ICON_CREDIT = "App icon: Casio icons created by juicy_fish
 private const val APP_ICON_CREDIT_LINK = "https://www.flaticon.com/free-icons/casio"
 private const val ICONS_CREDIT = "Other icons created by juicy_fish - Flaticon"
 private const val ICONS_CREDIT_LINK = "https://www.flaticon.com/authors/juicy-fish"
+private const val WATCH_ICONS_CREDIT = "Watch face weather icons: Uicons by Flaticon"
+private const val WATCH_ICONS_CREDIT_LINK = "https://www.flaticon.com/uicons"
 
 @Composable
 private fun ScheduledSwitchRows(label: String, value: ScheduledSwitch, onChange: (ScheduledSwitch) -> Unit) {

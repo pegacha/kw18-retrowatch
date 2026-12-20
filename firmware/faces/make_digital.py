@@ -2,7 +2,8 @@
 
 The glyphs come from the stock image (firmware/stock), at the positions the stock face uses
 (see tools/stock_faces.py and the "Stock Watch Faces" note). The box around the weather is the
-stock picture redrawn as a mask, so it follows the face's main colour like the digits.
+stock picture redrawn as a mask, so it follows the face's main colour like the digits. The
+weather icons are masks too, from weather_icons.txt (see import_weather_icons.py).
 
 Writes:
     firmware/faces/digital.rwf                       the face
@@ -32,6 +33,7 @@ FACE_FILE = HERE / "digital.rwf"
 FIRMWARE_FILE = PROJECT_ROOT / "firmware" / "retrowatch" / "face_builtin.c"
 APP_FILE = PROJECT_ROOT / "android" / "app" / "src" / "main" / "assets" / "faces" / "digital.rwf"
 TEST_DIR = HERE / "test"
+WEATHER_FILE = HERE / "weather_icons.txt"
 
 BLACK = (0, 0, 0)
 
@@ -72,6 +74,25 @@ def picture_as_mask(graphics, address, width, height):
     return rwf.Asset(rwf.ASSET_MASK, width, height, [bytes(data)])
 
 
+def read_weather_icons():
+    """The six weather icons from weather_icons.txt, each as 20 rows of X (lit) and dots."""
+    rows = [line for line in WEATHER_FILE.read_text().splitlines()
+            if line and not line.startswith("#")]
+    if len(rows) != 6 * 20 or any(len(row) != 20 for row in rows):
+        raise SystemExit("%s must hold six 20x20 icons" % WEATHER_FILE.name)
+    return [rows[i * 20:(i + 1) * 20] for i in range(6)]
+
+
+def rows_as_mask(rows):
+    width, height = len(rows[0]), len(rows)
+    data = bytearray(rwf.glyph_size(rwf.ASSET_MASK, width, height))
+    for y, row in enumerate(rows):
+        for x, pixel in enumerate(row):
+            if pixel == "X":
+                data[(y >> 3) * width + x] |= 1 << (y & 7)
+    return bytes(data)
+
+
 def build_face(graphics):
     face = rwf.Face([BLACK, stock.FACE_2_COLOUR])
 
@@ -84,11 +105,8 @@ def build_face(graphics):
     bluetooth = face.add_asset(stock_masks(graphics, stock.FONT_BLUETOOTH, 8, 12, 1))
     minus = face.add_asset(stock_masks(graphics, stock.FONT_MINUS, 4, 12, 1))
     units = face.add_asset(stock_masks(graphics, stock.FONT_CELSIUS, 13, 12, 2))  # C, then F
-    icon_size = 20 * 20
-    icons = face.add_asset(rwf.Asset(rwf.ASSET_COLOUR, 20, 20, [
-        graphics.data[stock.FACE_2_ICONS + i * icon_size:stock.FACE_2_ICONS + (i + 1) * icon_size]
-        for i in range(6)
-    ]))
+    icons = face.add_asset(rwf.Asset(rwf.ASSET_MASK, 20, 20,
+                                     [rows_as_mask(icon) for icon in read_weather_icons()]))
 
     for address, x, y, width, height in stock.FACE_2_BOX:
         part = face.add_asset(picture_as_mask(graphics, address, width, height))
@@ -125,10 +143,15 @@ def firmware_source(data):
 
 
 def expected_frame(graphics, case):
-    """The frame as tools/stock_faces.py draws the stock face, as RGB565 (little-endian)."""
+    """The frame as tools/stock_faces.py draws the stock face, with our weather icon in the
+    face's colour, as RGB565 (little-endian)."""
     values = dict(case)
     values["colon"] = case["second"] % 2 == 0
     picture = stock.DigitalFace(graphics, colour=case["colour"], box_in_colour=True).draw(values)
+    icon = read_weather_icons()[stock.icon_slot(case["weather"])]
+    for y, row in enumerate(icon):
+        for x, pixel in enumerate(row):
+            picture.putpixel((71 + x, 7 + y), case["colour"] if pixel == "X" else BLACK)
     rgb = picture.tobytes()
     out = bytearray()
     for i in range(0, len(rgb), 3):

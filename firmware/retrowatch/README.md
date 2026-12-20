@@ -19,7 +19,8 @@ and 25 kept):
   file (`face.c`, format in `firmware/faces/README.md`), with every element
   live: time, seconds, date, today's steps, the weather icon and temperature
   from the phone, Bluetooth and battery. Its colours (digits and background)
-  are set from the app; the weather icon's edges take the background;
+  are set from the app; from 30 the weather icons (Uicons by Flaticon,
+  see the main README) are drawn in the digits' colour;
 - the clock, set by the app's time sync;
 - notifications from the app, shown as pages, with the stock firmware's
   buzz (a longer pattern for calls);

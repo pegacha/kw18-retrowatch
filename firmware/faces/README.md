@@ -101,6 +101,10 @@ Every type but static and weather takes masks only.
 | 8 | Bluetooth connected |
 | 9 | charging |
 
+The built-in face's weather icons are masks, drawn in the digits' colour:
+Uicons by Flaticon, made into 20×20 masks by `import_weather_icons.py`
+(`weather_icons.txt`, with the credit; see the main README).
+
 Weather codes are the phone's (opcode `1D`, see the BLE Protocol note) and
 map to the six icons as the stock firmware maps them: 1 sun; 12 fog; 3–6
 rain; 7–9 snow; 2 cloud; anything else partly cloudy.
