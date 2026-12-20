@@ -1,6 +1,8 @@
 // Host test of face.c: draws the built-in face into a frame buffer and
 // compares it with the frames firmware/faces/make_digital.py made from the
-// stock firmware's own pictures, then feeds face_load broken files.
+// stock firmware's own pictures; loads it from a simulated flash; then feeds
+// face_load broken files, and faces changed at random, none of which may
+// draw outside the screen.
 //
 // Run from firmware/retrowatch: make test
 
@@ -20,44 +22,53 @@ static int failures;
 static int off_screen_draws;
 
 // ---------------------------------------------------------------------------
-// The LCD, as a frame buffer.
+// The LCD, as a frame buffer, and the flash.
 
-static void put(int x, int y, u16 colour)
+static int area_x, area_y, area_width, area_height, area_filled = -1;
+
+void lcd_area_begin(int x, int y, int width, int height)
 {
-	if (x < 0 || y < 0 || x >= WIDTH || y >= HEIGHT) {
+	if (area_filled >= 0 || x < 0 || y < 0 || width < 1 || height < 1 || x + width > WIDTH || y + height > HEIGHT) {
 		++off_screen_draws;
-		return;
 	}
-	screen[y][x] = colour;
+	area_x = x;
+	area_y = y;
+	area_width = width;
+	area_height = height;
+	area_filled = 0;
 }
 
-void lcd_fill_rect(int x, int y, int width, int height, u16 colour)
+void lcd_area_pixels(const u16 *pixels, int count)
 {
-	for (int row = 0; row < height; ++row) {
-		for (int col = 0; col < width; ++col) {
-			put(x + col, y + row, colour);
+	for (int i = 0; i < count; ++i, ++area_filled) {
+		int x = area_x + area_filled % area_width;
+		int y = area_y + area_filled / area_width;
+		if (area_filled >= area_width * area_height || x >= WIDTH || y >= HEIGHT) {
+			++off_screen_draws;
+			continue;
 		}
-	}
-}
-
-void lcd_draw_mask(int x, int y, int width, int height, const u8 *bits, u16 colour, u16 background)
-{
-	for (int row = 0; row < height; ++row) {
-		for (int col = 0; col < width; ++col) {
-			int lit = (bits[(row >> 3) * width + col] >> (row & 7)) & 1;
-			put(x + col, y + row, lit ? colour : background);
-		}
+		screen[y][x] = pixels[i];
 	}
 }
 
-void lcd_draw_rgb332(int x, int y, int width, int height, const u8 *pixels, u16 background)
+void lcd_area_end(void)
 {
-	for (int row = 0; row < height; ++row) {
-		for (int col = 0; col < width; ++col) {
-			u8 p = pixels[row * width + col];
-			put(x + col, y + row, p ? (p & 0xE0) << 8 | (p & 0x1C) << 6 | (p & 0x03) << 3 | 0x18E7 : background);
-		}
+	if (area_filled != area_width * area_height) {
+		++off_screen_draws;  // an area not filled exactly
 	}
+	area_filled = -1;
+}
+
+#define FLASH_FACE 0x3C000
+static u8 flash[0x80000];
+
+void records_flash_read(u32 address, u32 length, u8 *out)
+{
+	if (address + length > sizeof flash) {
+		printf("FAIL: flash read past the end\n");
+		exit(1);
+	}
+	memcpy(out, flash + address, length);
 }
 
 // ---------------------------------------------------------------------------
@@ -130,11 +141,11 @@ static void read_case(const char *name, face_values_t *values, u32 *colour)
 	values->has_weather = number_after(text, "has_weather");
 }
 
-static int compare_with_frame(const char *name)
+static int compare_with_frame_at(const char *base)
 {
-	char path[128];
+	char path[160];
 	long size;
-	snprintf(path, sizeof path, FRAMES "%s.rgb565", name);
+	snprintf(path, sizeof path, "%s.rgb565", base);
 	u8 *frame = read_file(path, &size);
 	if (size != WIDTH * HEIGHT * 2) {
 		printf("FAIL: %s is %ld bytes\n", path, size);
@@ -146,7 +157,7 @@ static int compare_with_frame(const char *name)
 			u16 want = frame[(y * WIDTH + x) * 2] | frame[(y * WIDTH + x) * 2 + 1] << 8;
 			if (screen[y][x] != want) {
 				if (wrong < 5) {
-					printf("  %s: (%d,%d) is %04X, should be %04X\n", name, x, y, screen[y][x], want);
+					printf("  %s: (%d,%d) is %04X, should be %04X\n", base, x, y, screen[y][x], want);
 				}
 				++wrong;
 			}
@@ -154,6 +165,13 @@ static int compare_with_frame(const char *name)
 	}
 	free(frame);
 	return wrong;
+}
+
+static int compare_with_frame(const char *name)
+{
+	char base[128];
+	snprintf(base, sizeof base, FRAMES "%s", name);
+	return compare_with_frame_at(base);
 }
 
 static void clear(u16 colour)
@@ -173,7 +191,7 @@ static void test_frames(void)
 		face_values_t values;
 		u32 colour;
 		read_case(kCases[i], &values, &colour);
-		check(face_load(face_builtin, face_builtin_size) == FACE_OK, "the built-in face loads");
+		check(face_load(face_builtin, 0, face_builtin_size) == FACE_OK, "the built-in face loads");
 		check(face_set_colour(1, colour), "colour 1 can be set");
 		clear(face_background());
 		face_draw(&values, 1);
@@ -191,7 +209,7 @@ static void test_changes_only(void)
 	face_values_t values;
 	u32 colour;
 	read_case(kCases[0], &values, &colour);
-	face_load(face_builtin, face_builtin_size);
+	face_load(face_builtin, 0, face_builtin_size);
 	face_set_colour(1, colour);
 	clear(face_background());
 	face_draw(&values, 1);
@@ -230,7 +248,7 @@ static void test_temperatures(void)
 {
 	face_values_t values = {0};
 	values.has_weather = 1;
-	face_load(face_builtin, face_builtin_size);
+	face_load(face_builtin, 0, face_builtin_size);
 	clear(face_background());
 	static const int kCelsius[] = {-128, -99, -40, -10, -1, 0, 9, 10, 37, 99, 127};
 	for (unsigned i = 0; i < sizeof kCelsius / sizeof kCelsius[0]; ++i) {
@@ -271,7 +289,7 @@ static void seal(u8 *data, u32 size)
 	data[15] = crc >> 24;
 }
 
-static u8 copy[40000];
+static u8 copy[0x1C000];
 
 static int load_changed(int offset, u8 value, int reseal)
 {
@@ -280,7 +298,7 @@ static int load_changed(int offset, u8 value, int reseal)
 	if (reseal) {
 		seal(copy, face_builtin_size);
 	}
-	return face_load(copy, face_builtin_size);
+	return face_load(copy, 0, face_builtin_size);
 }
 
 static void test_broken_files(void)
@@ -292,26 +310,26 @@ static void test_broken_files(void)
 	int first_element = first_asset + 8 * assets;
 
 	memcpy(copy, face_builtin, size);
-	check(face_load(copy, size) == FACE_OK, "an exact copy loads");
-	check(face_load(copy, size - 1) == FACE_BAD_HEADER, "a short file is refused");
-	check(face_load(copy, 10) == FACE_BAD_HEADER, "a file shorter than the header is refused");
+	check(face_load(copy, 0, size) == FACE_OK, "an exact copy loads");
+	check(face_load(copy, 0, size - 1) == FACE_BAD_HEADER, "a short file is refused");
+	check(face_load(copy, 0, 10) == FACE_BAD_HEADER, "a file shorter than the header is refused");
 	check(load_changed(0, 'X', 1) == FACE_BAD_HEADER, "a wrong magic is refused");
-	check(load_changed(4, 2, 1) == FACE_BAD_HEADER, "another format version is refused");
-	check(load_changed(7, 9, 1) == FACE_BAD_HEADER, "too many colours are refused");
+	check(load_changed(4, 1, 1) == FACE_BAD_HEADER, "another format version is refused");
+	check(load_changed(7, 17, 1) == FACE_BAD_HEADER, "too many colours are refused");
 	check(load_changed(6, 0, 1) == FACE_BAD_HEADER, "no elements are refused");
 	check(load_changed(size - 1, face_builtin[size - 1] ^ 1, 0) == FACE_BAD_CRC, "a changed byte fails the CRC");
-	check(load_changed(first_asset, 3, 1) == FACE_BAD_ASSET, "an unknown asset kind is refused");
+	check(load_changed(first_asset, 5, 1) == FACE_BAD_ASSET, "an unknown asset kind is refused");
 	check(load_changed(first_asset + 1, 200, 1) == FACE_BAD_ASSET, "an asset past the end is refused");
 	check(load_changed(first_asset + 7, 0x80, 1) == FACE_BAD_ASSET, "an asset offset far away is refused");
 	check(load_changed(first_asset + 4, 0, 1) == FACE_BAD_ASSET, "an asset on top of the tables is refused");
-	check(load_changed(first_element, 9, 1) == FACE_BAD_ELEMENT, "an unknown element type is refused");
-	check(load_changed(first_element + 4, assets, 1) == FACE_BAD_ELEMENT, "a missing asset is refused");
-	check(load_changed(first_element + 5, colours, 1) == FACE_BAD_ELEMENT, "a missing colour is refused");
-	check(load_changed(first_element + 2, 150, 1) == FACE_OFF_SCREEN, "an element off the right edge is refused");
-	check(load_changed(first_element + 3, 78, 1) == FACE_OFF_SCREEN, "an element off the bottom is refused");
+	check(load_changed(first_element, 10, 1) == FACE_BAD_ELEMENT, "an unknown element type is refused");
+	check(load_changed(first_element + 1, 26, 1) == FACE_BAD_ELEMENT, "an unknown source is refused");
+	check(load_changed(first_element + 6, assets, 1) == FACE_BAD_ELEMENT, "a missing asset is refused");
+	check(load_changed(first_element + 3, colours, 1) == FACE_BAD_ELEMENT, "a missing colour is refused");
+	check(load_changed(first_element + 8, 1, 1) == FACE_BAD_ELEMENT, "a glyph the picture hasn't got is refused");
 
 	// A broken file leaves the face that was there.
-	face_load(face_builtin, size);
+	face_load(face_builtin, 0, size);
 	load_changed(0, 'X', 1);
 	face_values_t values = {0};
 	clear(face_background());
@@ -326,7 +344,7 @@ static void test_broken_files(void)
 
 	// Every single-byte change of the header and tables is refused, and
 	// every change that's sealed again is either refused or stays on screen.
-	int tables_end = first_element + 12 * face_builtin[6];
+	int tables_end = first_element + 16 * face_builtin[6];
 	for (int offset = 0; offset < tables_end; ++offset) {
 		if (offset >= 12 && offset < 16) {
 			continue;
@@ -352,7 +370,7 @@ static void test_broken_files(void)
 			}
 		}
 	}
-	face_load(face_builtin, size);
+	face_load(face_builtin, 0, size);
 }
 
 // On a coloured background the weather icon has no black square round it:
@@ -362,7 +380,7 @@ static void test_coloured_background(void)
 	face_values_t values;
 	u32 colour;
 	read_case("default", &values, &colour);
-	face_load(face_builtin, face_builtin_size);
+	face_load(face_builtin, 0, face_builtin_size);
 	face_set_colour(0, 0x203060);
 	clear(face_background());
 	face_draw(&values, 1);
@@ -373,7 +391,170 @@ static void test_coloured_background(void)
 		}
 	}
 	check(values.has_weather && black == 0, "a coloured background leaves no black pixels, weather icon included");
-	face_load(face_builtin, face_builtin_size);
+	face_load(face_builtin, 0, face_builtin_size);
+}
+
+// The same face from flash draws the same frames.
+static void test_from_flash(void)
+{
+	memcpy(flash + FLASH_FACE, face_builtin, face_builtin_size);
+	check(face_load(NULL, FLASH_FACE, face_builtin_size) == FACE_OK, "the face loads from flash");
+	face_values_t values;
+	u32 colour;
+	read_case("orange", &values, &colour);
+	face_set_colour(1, colour);
+	clear(0x1234);
+	face_draw(&values, 1);
+	check(compare_with_frame("orange") == 0, "the face from flash draws its frame");
+	flash[FLASH_FACE + 100] ^= 1;
+	check(face_load(NULL, FLASH_FACE, face_builtin_size) == FACE_BAD_CRC, "a changed byte in flash fails the CRC");
+	face_load(face_builtin, 0, face_builtin_size);
+}
+
+static u32 random_state = 12345;
+
+static u32 random_next(void)
+{
+	random_state = random_state * 1103515245 + 12345;
+	return random_state >> 8;
+}
+
+// Values anywhere in their range, and well past it.
+static void random_values(face_values_t *v)
+{
+	v->hour = random_next() % 30;
+	v->hour24 = random_next() % 30;
+	v->minute = random_next() % 70;
+	v->second = random_next() % 70;
+	v->month = random_next() % 14;
+	v->day = random_next() % 33;
+	v->weekday = random_next() % 9;
+	v->year = random_next() % 3000;
+	v->steps = random_next() % 3 ? random_next() % 30000 : random_next();
+	v->step_goal = random_next() % 20000;
+	v->distance_m = random_next();
+	v->kcal = random_next() % 5000;
+	v->sleep_minutes = random_next() % 1500;
+	v->heart = random_next();
+	v->battery = random_next();
+	v->bluetooth = random_next() % 2;
+	v->charging = random_next() % 2;
+	v->has_weather = random_next() % 2;
+	v->weather = random_next();
+	v->celsius = random_next();
+	v->fahrenheit = random_next() % 2;
+}
+
+// Faces changed at random and sealed again: each is refused or draws, a
+// whole frame and then changes, only inside the screen. The elements get
+// every type, with any parameters.
+static void test_random_faces(void)
+{
+	u32 size = face_builtin_size;
+	int colours = face_builtin[7];
+	int first_element = 16 + 3 * colours + 8 * face_builtin[5];
+	int elements = face_builtin[6];
+	int accepted = 0;
+	for (int round = 0; round < 20000; ++round) {
+		memcpy(copy, face_builtin, size);
+		int changes = 1 + random_next() % 8;
+		for (int i = 0; i < changes; ++i) {
+			int offset;
+			if (random_next() % 4) {
+				offset = first_element + random_next() % (16 * elements);  // the elements
+			} else {
+				offset = 16 + random_next() % (size - 16);                 // anything
+			}
+			copy[offset] = random_next();
+		}
+		// Now and then a valid type, for the new kinds to be reached.
+		int e = first_element + 16 * (random_next() % elements);
+		copy[e] = 1 + random_next() % 9;
+		seal(copy, size);
+		if (face_load(copy, 0, size) != FACE_OK) {
+			continue;
+		}
+		++accepted;
+		off_screen_draws = 0;
+		face_values_t values;
+		random_values(&values);
+		face_draw(&values, 1);
+		for (int step = 0; step < 3; ++step) {
+			random_values(&values);
+			face_draw(&values, 0);
+		}
+		if (off_screen_draws) {
+			printf("FAIL: random face %d draws outside the screen\n", round);
+			++failures;
+			break;
+		}
+	}
+	check(accepted > 1000, "many random faces are accepted, so drawing them is tested");
+	face_load(face_builtin, 0, size);
+}
+
+// The sample faces (firmware/faces/make_samples.py) draw the frames made
+// when they were built: a change to the renderer shows here.
+static void test_samples(void)
+{
+	static const char *const kSamples[] = {"analog", "polar", "bars", "bold"};
+	static const char *const kNames[] = {
+		"hour24", "hour", "minute", "second", "month", "day", "weekday", "year", "steps", "step_goal",
+		"distance", "kcal", "sleep", "heart", "battery", "bluetooth", "charging", "has_weather",
+		"weather", "celsius", "fahrenheit",
+	};
+	for (unsigned i = 0; i < sizeof kSamples / sizeof kSamples[0]; ++i) {
+		char path[128];
+		long size;
+		snprintf(path, sizeof path, "../faces/samples/%s.rwf", kSamples[i]);
+		u8 *face = read_file(path, &size);
+		snprintf(path, sizeof path, "../faces/samples/%s.txt", kSamples[i]);
+		char *raw = (char *)read_file(path, &size);
+		char text[2048] = "\n";
+		strncat(text, raw, sizeof text - 2);
+		free(raw);
+		long numbers[sizeof kNames / sizeof kNames[0]];
+		for (unsigned n = 0; n < sizeof kNames / sizeof kNames[0]; ++n) {
+			numbers[n] = number_after(text, kNames[n]);
+		}
+		face_values_t v = {0};
+		v.hour24 = numbers[0];
+		v.hour = numbers[1];
+		v.minute = numbers[2];
+		v.second = numbers[3];
+		v.month = numbers[4];
+		v.day = numbers[5];
+		v.weekday = numbers[6];
+		v.year = numbers[7];
+		v.steps = numbers[8];
+		v.step_goal = numbers[9];
+		v.distance_m = numbers[10];
+		v.kcal = numbers[11];
+		v.sleep_minutes = numbers[12];
+		v.heart = numbers[13];
+		v.battery = numbers[14];
+		v.bluetooth = numbers[15];
+		v.charging = numbers[16];
+		v.has_weather = numbers[17];
+		v.weather = numbers[18];
+		v.celsius = numbers[19];
+		v.fahrenheit = numbers[20];
+		char what[64];
+		snprintf(what, sizeof what, "sample %s loads", kSamples[i]);
+		long face_size;
+		free(face);
+		snprintf(path, sizeof path, "../faces/samples/%s.rwf", kSamples[i]);
+		face = read_file(path, &face_size);
+		check(face_load(face, 0, face_size) == FACE_OK, what);
+		clear(0);
+		off_screen_draws = 0;
+		face_draw(&v, 1);
+		snprintf(path, sizeof path, "../faces/samples/%s", kSamples[i]);
+		snprintf(what, sizeof what, "sample %s draws its frame", kSamples[i]);
+		check(compare_with_frame_at(path) == 0 && off_screen_draws == 0, what);
+		free(face);
+	}
+	face_load(face_builtin, 0, face_builtin_size);
 }
 
 int main(void)
@@ -383,6 +564,9 @@ int main(void)
 	test_coloured_background();
 	test_temperatures();
 	test_broken_files();
+	test_from_flash();
+	test_random_faces();
+	test_samples();
 	if (failures) {
 		printf("test_face: %d failure(s)\n", failures);
 		return 1;

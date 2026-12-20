@@ -7,6 +7,7 @@
 #include "bluetooth.h"
 #include "board.h"
 #include "drivers.h"
+#include "face_store.h"
 #include "heart.h"
 #include "history.h"
 #include "inputs.h"
@@ -63,6 +64,11 @@ enum opcode {
 	OP_HEART_READ       = 0x76,  // ours, a test: read heart-rate sensor registers
 	OP_HEART_STREAM     = 0x77,  // ours, a test: raw heart-rate samples on (01) or off (00)
 	OP_HEART_SAMPLES    = 0x78,  // ours: the samples, while 77 has them on
+	OP_FACE_BEGIN       = 0x79,  // ours: 79 size(4) starts a face transfer; again, its progress
+	OP_FACE_DATA        = 0x7A,  // ours: 7A offset(3) and up to 16 bytes of the face
+	OP_FACE_END         = 0x7B,  // ours: check the face and draw it
+	OP_FACE_INFO        = 0x7C,  // ours: which face is drawn
+	OP_FACE_RESET       = 0x7D,  // ours: back to the built-in face
 };
 
 // OP_FACE_COLOURS: up to this many (index, r, g, b) after the count.
@@ -79,6 +85,7 @@ static u32 live_sent_at;
 static int disconnect_alert;   // on in the app: buzz when the phone is gone
 static int lost_since_set;
 static u32 lost_since;
+static int face_data_refused;  // a refusal went back; quiet until bytes fit again
 static int battery_sent = -1;  // the battery packet last sent: percent, plus 0x100 while charging
 // A day's history goes out a packet at a time, as the send queue has room.
 static int sending_history;
@@ -334,6 +341,58 @@ static void send_battery_if_changed(void)
 	}
 }
 
+// `79 size`: starts a face transfer, or reports one's progress:
+// `79 error erased needed` (sectors; the transfer may start once equal).
+static __attribute__((noinline)) void handle_face_begin(const u8 *data, int length)
+{
+	u8 packet[PACKET_SIZE] = {OP_FACE_BEGIN};
+	packet[1] = length >= 5 ? face_store_begin(get32(data + 1)) : FACE_STORE_BAD_SIZE;
+	u32 erased, needed;
+	face_store_progress(&erased, &needed);
+	packet[2] = erased;
+	packet[3] = needed;
+	send_packet(packet);
+}
+
+// `7A offset(3) bytes`: nothing back while they come in order. Otherwise
+// `FA error next(3)`, once, so the app can go back to where the watch is.
+static __attribute__((noinline)) void handle_face_data(const u8 *data, int length)
+{
+	if (length < 5) {
+		return;
+	}
+	u32 offset = data[1] | data[2] << 8 | (u32)data[3] << 16;
+	int result = face_store_write(offset, data + 4, length - 4);
+	if (result == FACE_STORE_OK) {
+		face_data_refused = 0;
+		return;
+	}
+	if (!face_data_refused) {
+		face_data_refused = 1;
+		u32 next = face_store_received();
+		u8 packet[PACKET_SIZE] = {OP_FACE_DATA | OP_FAILED_BIT, result, next, next >> 8, next >> 16};
+		send_packet(packet);
+	}
+}
+
+// `7B`: `7B 00` once the face is drawn, or why not (face_store.h).
+static __attribute__((noinline)) void handle_face_end(void)
+{
+	u8 packet[PACKET_SIZE] = {OP_FACE_END, face_store_finish()};
+	if (packet[1] == FACE_STORE_OK) {
+		screens_face_changed();
+	}
+	send_packet(packet);
+}
+
+static __attribute__((noinline)) void handle_face_reset(void)
+{
+	face_store_forget();
+	screens_use_builtin_face();
+	u8 packet[PACKET_SIZE] = {OP_FACE_RESET};
+	send_packet(packet);
+}
+
 // `2C 1D index name`: the name, up to 13 characters, in the first packet
 // (index 0). Anything else asks for it: `2C 1D 00 name`.
 static void handle_device_name(const u8 *data, int length)
@@ -446,6 +505,15 @@ void commands_handle(const u8 *data, int length)
 	case OP_CAMERA:           screens_camera(length > 1 && data[1] == 1); break;
 	case OP_RESTART:          handle_restart(data, length); break;
 	case OP_DEVICE_NAME:      handle_device_name(data, length); break;
+	case OP_FACE_BEGIN:       handle_face_begin(data, length); break;
+	case OP_FACE_DATA:        handle_face_data(data, length); break;
+	case OP_FACE_END:         handle_face_end(); break;
+	case OP_FACE_RESET:       handle_face_reset(); break;
+	case OP_FACE_INFO: {
+		u8 packet[PACKET_SIZE] = {OP_FACE_INFO, face_store_in_use()};
+		send_packet(packet);
+		break;
+	}
 	case OP_DATA_DAYS:        reply_data_days(); break;
 	case OP_NOTIFICATION:     messages_receive(data, length); break;
 	case OP_HOUR_FORMAT:      screens_set_twelve_hour(length > 1 && data[1] == 1); break;

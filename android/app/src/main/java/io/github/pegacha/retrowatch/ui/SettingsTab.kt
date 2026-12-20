@@ -117,7 +117,6 @@ fun SettingsTab(viewModel: MainViewModel, modifier: Modifier, onOpenAppearance: 
                     when (shown) {
                         SettingsPage.WATCH_FACE -> WatchFaceSection(
                             draft,
-                            status.deviceInfo?.firmwareVersion,
                             status.batteryPercent,
                             status.activity?.steps,
                             onChange,

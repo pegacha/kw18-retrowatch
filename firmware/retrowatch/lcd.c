@@ -439,28 +439,21 @@ static void send_pixel(u16 pixel)
 	spi_send(pixel);
 }
 
-void lcd_draw_mask(int x, int y, int width, int height, const u8 *bits, u16 colour, u16 background)
+void lcd_area_begin(int x, int y, int width, int height)
 {
 	begin();
 	set_window(x, y, width, height);
-	for (int row = 0; row < height; ++row) {
-		const u8 *band = bits + (row >> 3) * width;
-		int bit = row & 7;
-		for (int col = 0; col < width; ++col) {
-			send_pixel((band[col] >> bit) & 1 ? colour : background);
-		}
-	}
-	end();
 }
 
-void lcd_draw_rgb332(int x, int y, int width, int height, const u8 *pixels, u16 background)
+void lcd_area_pixels(const u16 *pixels, int count)
 {
-	begin();
-	set_window(x, y, width, height);
-	for (int i = 0; i < width * height; ++i) {
-		u8 p = pixels[i];
-		send_pixel(p ? (p & 0xE0) << 8 | (p & 0x1C) << 6 | (p & 0x03) << 3 | 0x18E7 : background);
+	for (int i = 0; i < count; ++i) {
+		send_pixel(pixels[i]);
 	}
+}
+
+void lcd_area_end(void)
+{
 	end();
 }
 

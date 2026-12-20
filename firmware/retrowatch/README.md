@@ -7,9 +7,9 @@ device-info reply. The stock firmware reports 2806. Our images report
 something below 100: the dumper 1, RetroWatch `FIRMWARE_VERSION` from
 `version.h`. Features only RetroWatch has are offered only while it runs.
 
-What it does so far (version 30, not yet on the watch; 27 is kept there
-since 2026-12-18, 28 ran on trial; 11, 13, 15 and 17 to 26 ran before it, 22
-and 25 kept):
+What it does so far (version 31, built; 30 is the published image, neither
+yet on the watch; 27 is kept there since 2026-12-18, 28 ran on trial; 11,
+13, 15 and 17 to 26 ran before it, 22 and 25 kept):
 
 - the display: the 160 × 80 pixels the stock firmware uses, a 10 ms pulse
   on its reset line, then the init tables copied from the stock firmware,
@@ -106,6 +106,18 @@ and 25 kept):
     hold closes it (`06 03`); **restart** and **clear data** (`0E 01`,
     `0E 02`); the watch's **name** (`2C`), which it advertises (its GATT name
     stays KW18).
+- from 31, **faces of any design** (format version 2, `firmware/faces/README.md`):
+  pictures in 1-bit, 16-colour or full colour, fonts as glyph strips, and
+  elements for numbers, glyphs picked by a value (weekday and month names,
+  levels, icons), analog hands, arcs (polar clocks, rings), bars and
+  rectangles, from 25 sources (the time in several forms, the date and
+  weekday, steps, distance, kcal, the goal, heart rate, sleep, battery,
+  weather). `face.c` builds each changed area a row at a time, every element
+  painting over the ones before it, in strips 48 pixels wide (the stack has
+  no room for more). The app sends a face with `79`-`7B`; it goes into one of
+  two 112 KB slots at `0x3C000`-`0x73FFF` (the stock firmware's pictures) and
+  takes over only once whole and checked (`face_store.c`); the built-in face
+  is the fallback.
 
 From 30 a restart keeps the settings, the weather, the messages and the
 history (above); the clock and the slot under way are lost until the app
@@ -123,6 +135,7 @@ connects. Up to 29 all of it was in RAM only.
 | `records.c`, `records_flash.c` | records kept in flash, in rings of sectors inside the data area |
 | `settings.c`, `history.c`, `profile.c` | the app's settings kept across restarts; the day's slots and sleep; height, weight, goal, distance and kcal |
 | `stopwatch.c` | the stopwatch |
+| `face_store.c` | the face the app sent, in two flash slots |
 | `accel.c`, `pedometer.c`, `activity.c` | the accelerometer, the step counter, the step and movement counts |
 | `battery.c` | the battery level |
 | `motor.c` | the vibration motor and its patterns |
@@ -442,6 +455,11 @@ RetroWatch's own:
 | `75` | the heart-rate sensor (from 28), a test: `75 reg value` writes one of its registers | `75 reg value`; `F5 01` if it didn't answer |
 | `76` | the heart-rate sensor, a test: `76 reg count` reads 1 to 16 registers from `reg` on | `76 reg count` then the bytes; `F6 01` |
 | `77` | the heart-rate sensor, a test: `77 01` starts it the stock way (`heart.c`) and streams its raw samples; `77 00` stops it | `77 present running`; then, while on, `78 n` and n samples of 3 bytes (high, low, the sensor's tag), n up to 6 |
+| `79` | a face (from 31): `79 size(4)` starts a transfer into the slot not in use; send it again for the progress | `79 error erased needed`: sectors erased so far and needed (one every 150 ms); bytes may follow once they're equal. Errors: 1 size, 2 battery below 20 %, 3 flash |
+| `7A` | `7A offset(3)` then up to 16 bytes of the face, in order (the last packet padded) | nothing while they fit; else `FA error next(3)`, once, with where the watch is (4: out of order) |
+| `7B` | the face is all there: check it and draw it | `7B 00`; or 5 for missing bytes, 6 + the face's error (`face.h`) for a face that doesn't check out |
+| `7C` | which face is drawn | `7C 01` for one the app sent, `7C 00` for the built-in one |
+| `7D` | back to the built-in face; the stored ones are marked unusable | `7D` |
 
 ## Building
 

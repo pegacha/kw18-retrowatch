@@ -70,15 +70,12 @@ typedef struct {
 #define LCD_POLYGON_MAX_POINTS 8
 void lcd_fill_polygon(const lcd_point_t *points, int count, u16 colour);
 
-// Draws a 1-bit picture: `colour` where a bit is set, `background` where
-// not. The bytes go column by column, each holding 8 rows with the top one
-// in bit 0, so a row of 8 takes `width` bytes (the stock firmware's fonts).
-void lcd_draw_mask(int x, int y, int width, int height, const u8 *bits, u16 colour, u16 background);
-
-// Draws a picture of RGB332 bytes, rows top to bottom. 0 is transparent:
-// it's drawn in `background`. Other values get their low bits set, as the
-// stock firmware sends them.
-void lcd_draw_rgb332(int x, int y, int width, int height, const u8 *pixels, u16 background);
+// An area of the screen filled row by row, left to right: begin, then the
+// pixels in as many calls as suit, then end. Nothing else may be drawn in
+// between.
+void lcd_area_begin(int x, int y, int width, int height);
+void lcd_area_pixels(const u16 *pixels, int count);
+void lcd_area_end(void);
 
 // Draws ASCII text in the 5 x 7 font (font.h), each dot `scale` pixels wide,
 // in cells of 6 x 8 dots.

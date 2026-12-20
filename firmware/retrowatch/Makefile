@@ -24,7 +24,7 @@ SIZE = $(TC32_HOME)/bin/tc32-elf-size
 
 SRC = main.c accel.c activity.c battery.c bluetooth.c commands.c face.c face_builtin.c font.c \
 	heart.c heart_rate.c i2c_bus.c inputs.c lcd.c messages.c motor.c pedometer.c power.c raise.c records.c \
-	records_flash.c schedule.c screens.c settings.c history.c profile.c stopwatch.c stack_check.c wall_clock.c weather.c
+	records_flash.c schedule.c screens.c settings.c history.c profile.c stopwatch.c face_store.c stack_check.c wall_clock.c weather.c
 COMMON_SRC = restore.c update_gate.c update_progress.c maintenance.c factory_data.c
 SDK_SRC = \
 	drivers/5316/gpio.c drivers/5316/analog.c drivers/5316/clock.c \
@@ -62,11 +62,13 @@ check: $(BUILD_DIR)/$(TARGET).bin
 # face drawn against frames of the stock face, the step counter, and when
 # the chip may sleep.
 HOST_CC = gcc -std=gnu99 -O2 -Wall -Wextra -Wno-unused-parameter -I test/shim -I .
+# Faces come from outside: their checker and renderer run under the sanitizers.
+SANITIZE = -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
 
 test:
 	$(MAKE) -C $(COMMON) test
 	@mkdir -p $(BUILD_DIR)
-	$(HOST_CC) -o $(BUILD_DIR)/test_face test/test_face.c face.c face_builtin.c
+	$(HOST_CC) $(SANITIZE) -o $(BUILD_DIR)/test_face test/test_face.c face.c face_builtin.c
 	$(BUILD_DIR)/test_face
 	$(HOST_CC) -o $(BUILD_DIR)/test_pedometer test/test_pedometer.c pedometer.c -lm
 	$(BUILD_DIR)/test_pedometer
@@ -88,6 +90,8 @@ test:
 	$(BUILD_DIR)/test_messages
 	$(HOST_CC) -o $(BUILD_DIR)/test_stopwatch test/test_stopwatch.c stopwatch.c
 	$(BUILD_DIR)/test_stopwatch
+	$(HOST_CC) $(SANITIZE) -o $(BUILD_DIR)/test_face_store test/test_face_store.c test/flash_sim.c face_store.c face.c face_builtin.c
+	$(BUILD_DIR)/test_face_store
 
 $(BUILD_DIR)/$(TARGET).bin: $(BUILD_DIR)/$(TARGET).elf
 	$(CP) -O binary $< $@

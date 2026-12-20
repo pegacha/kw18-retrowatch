@@ -13,6 +13,7 @@
 #include "bluetooth.h"
 #include "commands.h"
 #include "drivers.h"
+#include "face_store.h"
 #include "factory_data.h"
 #include "heart.h"
 #include "history.h"
@@ -120,6 +121,7 @@ int main(void)
 	power_init(&restore_report);
 	battery_init();
 	records_set_write_check(battery_allows_saving);
+	face_store_set_write_check(battery_allows_flash_writes);
 	history_init();
 	messages_init();
 	// The settings the app last sent, as if it had just sent them again.
@@ -146,6 +148,7 @@ int main(void)
 		motor_poll();
 		commands_poll();
 		update_gate_poll();
+		face_store_poll();
 		screens_poll();
 		power_poll();
 	}

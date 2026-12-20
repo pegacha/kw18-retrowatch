@@ -40,7 +40,6 @@ import io.github.pegacha.retrowatch.settings.WatchSettings
 import java.time.LocalDateTime
 
 /** The first RetroWatch version that draws picture pixels of 0 in the background colour. */
-private const val SEE_THROUGH_ICONS_FROM = 16
 
 /** Which of the face's colours the picker changes. */
 private enum class FacePart(val label: String) { DIGITS("Digits"), BACKGROUND("Background") }
@@ -53,21 +52,18 @@ private enum class FacePart(val label: String) { DIGITS("Digits"), BACKGROUND("B
 @Composable
 fun WatchFaceSection(
     settings: WatchSettings,
-    firmwareVersion: Int?,
     batteryPercent: Int?,
     steps: Int?,
     onChange: (WatchSettings) -> Unit,
 ) {
-    // RetroWatch 16 draws the weather icon's edges in the background colour; 15 drew them black.
-    val seeThroughIcons = (firmwareVersion ?: 0) >= SEE_THROUGH_ICONS_FROM
     val context = LocalContext.current
     val face = remember { loadBuiltInFace(context) }
     var part by rememberSaveable { mutableStateOf(FacePart.DIGITS) }
 
     if (face != null) {
         Section(title = "Preview", icon = R.drawable.ic_tab_watch) {
-            val preview = remember(settings.faceColour, settings.faceBackground, seeThroughIcons, batteryPercent, steps) {
-                previewBitmap(face, settings.faceColour, settings.faceBackground, seeThroughIcons, batteryPercent, steps)
+            val preview = remember(settings.faceColour, settings.faceBackground, batteryPercent, steps) {
+                previewBitmap(face, settings.faceColour, settings.faceBackground, batteryPercent, steps)
             }
             Image(
                 bitmap = preview.asImageBitmap(),
@@ -140,7 +136,6 @@ private fun previewBitmap(
     face: FaceFile,
     colour: Int,
     background: Int,
-    seeThroughIcons: Boolean,
     batteryPercent: Int?,
     steps: Int?,
 ): Bitmap {
@@ -159,6 +154,6 @@ private fun previewBitmap(
         celsius = 21,
         fahrenheit = false,
     )
-    val pixels = face.render(values, mapOf(FaceCommands.MAIN_COLOUR to colour, FaceCommands.BACKGROUND to background), seeThroughIcons)
+    val pixels = face.render(values, mapOf(FaceCommands.MAIN_COLOUR to colour, FaceCommands.BACKGROUND to background))
     return Bitmap.createBitmap(pixels, FaceFile.WIDTH, FaceFile.HEIGHT, Bitmap.Config.ARGB_8888)
 }

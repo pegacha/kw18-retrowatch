@@ -72,5 +72,11 @@ void screens_find_watch(int on);
 void screens_set_twelve_hour(int on);
 
 // The face's colours (our opcode 0x70): 1 if the face has colour `index`.
+// Only the built-in face takes them; a face the app sent has its own.
 int screens_face_has_colour(int index);
 void screens_set_face_colour(int index, u32 rgb);
+
+// A face the app sent is drawn now (face_store.h), or the built-in one again:
+// the clock screen is redrawn.
+void screens_face_changed(void);
+void screens_use_builtin_face(void);

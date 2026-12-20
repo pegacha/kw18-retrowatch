@@ -8,8 +8,9 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 /**
- * The face file reader against the files firmware/faces/make_digital.py writes: the built-in
- * face, and frames of the stock face 2 drawn from the stock firmware's own pictures.
+ * The face file reader against the files firmware/faces writes: the built-in face, drawn as the
+ * stock face 2 from the stock firmware's own pictures, and the sample faces, drawn as the
+ * watch's own renderer (face.c) draws them.
  */
 class WatchFaceTest {
 
@@ -56,14 +57,51 @@ class WatchFaceTest {
     }
 
     @Test
-    fun onAColouredBackgroundTheWeatherIconHasNoBlackSquare() {
+    fun onAColouredBackgroundNothingIsBlack() {
         val face = FaceFile.parse(digital)
         val (values, colour) = testCase("default")
         val colours = mapOf(FaceCommands.MAIN_COLOUR to colour, FaceCommands.BACKGROUND to 0x203060)
-        val black = FaceFile.argb(0)
-        assertEquals(0, face.render(values, colours).count { it == black })
-        // RetroWatch 15 and earlier drew those pixels black.
-        assert(face.render(values, colours, seeThroughPictures = false).count { it == black } > 0)
+        assertEquals(0, face.render(values, colours).count { it == FaceFile.argb(0) })
+    }
+
+    private fun sampleFrame(name: String): IntArray {
+        val bytes = File(faces, "samples/$name.rgb565").readBytes()
+        return IntArray(bytes.size / 2) {
+            FaceFile.argb((bytes[2 * it].toInt() and 0xFF) or ((bytes[2 * it + 1].toInt() and 0xFF) shl 8))
+        }
+    }
+
+    @Test
+    fun theSampleFacesDrawAsTheWatchDrawsThem() {
+        for (name in listOf("analog", "polar", "bars", "bold")) {
+            val fields = File(faces, "samples/$name.txt").readLines()
+                .filter { "=" in it }
+                .associate { it.substringBefore("=") to it.substringAfter("=").toInt() }
+            val values = FaceValues(
+                hour = fields.getValue("hour"),
+                minute = fields.getValue("minute"),
+                second = fields.getValue("second"),
+                month = fields.getValue("month"),
+                day = fields.getValue("day"),
+                steps = fields.getValue("steps"),
+                batteryPercent = fields.getValue("battery"),
+                bluetooth = fields.getValue("bluetooth") == 1,
+                charging = fields.getValue("charging") == 1,
+                weatherCode = if (fields.getValue("has_weather") == 1) fields.getValue("weather") else null,
+                celsius = fields.getValue("celsius"),
+                fahrenheit = fields.getValue("fahrenheit") == 1,
+                hour24 = fields.getValue("hour24"),
+                weekday = fields.getValue("weekday"),
+                year = fields.getValue("year"),
+                stepGoal = fields.getValue("step_goal"),
+                distanceMetres = fields.getValue("distance"),
+                kcal = fields.getValue("kcal"),
+                sleepMinutes = fields.getValue("sleep"),
+                heartRate = fields.getValue("heart"),
+            )
+            val face = FaceFile.parse(File(faces, "samples/$name.rwf").readBytes())
+            assertArrayEquals(name, sampleFrame(name), face.render(values))
+        }
     }
 
     @Test
@@ -92,11 +130,11 @@ class WatchFaceTest {
         val firstElement = 16 + 3 * colours + 8 * digital[5].toInt()
         val changes = mapOf(
             0 to 'X'.code,              // magic
-            4 to 2,                     // version
-            firstElement to 9,          // element type
-            firstElement + 2 to 150,    // off the right edge
-            firstElement + 3 to 78,     // off the bottom
-            firstElement + 5 to colours, // a colour the face hasn't got
+            4 to 1,                     // version
+            firstElement to 10,         // element type
+            firstElement + 1 to 26,     // source
+            firstElement + 3 to colours, // a colour the face hasn't got
+            firstElement + 8 to 1,      // a glyph the picture hasn't got
         )
         for ((offset, value) in changes) {
             val broken = digital.copyOf().also { it[offset] = value.toByte() }

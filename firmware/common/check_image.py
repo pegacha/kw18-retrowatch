@@ -50,14 +50,21 @@ ALLOWED_REFERRERS = {
                            "restore_release_previous"},
     # RetroWatch's saved data (records.c), which only writes inside its data
     # area at 0x78000-0x7FFFF, and who may write it.
-    "records_flash_erase": {"erase_ring_sector"},
-    "records_flash_program": {"program_checked"},
+    "records_flash_erase": {"erase_ring_sector", "erase_face_sector"},
+    "records_flash_program": {"program_checked", "program_face"},
     "erase_ring_sector": {"records_begin", "records_clear"},
     "program_checked": {"records_write", "records_commit"},
     "records_begin": {"settings_remember", "write_slot", "start_message"},
     "records_write": {"write_entry", "write_slot", "start_message", "add_text", "finish_message"},
     "records_commit": {"settings_remember", "write_slot", "finish_message"},
     "records_clear": {"settings_clear", "history_clear", "messages_clear"},
+    # The face the app sends (face_store.c), only inside its two slots at
+    # 0x3C000-0x73FFF, and who may write it.
+    "erase_face_sector": {"face_store_poll"},
+    "program_face": {"face_store_write", "face_store_finish", "face_store_forget"},
+    "face_store_write": {"handle_face_data"},
+    "face_store_finish": {"handle_face_end"},
+    "face_store_forget": {"handle_face_reset"},
     "settings_clear": {"handle_restart"},
     "history_clear": {"handle_restart"},
     "messages_clear": {"handle_restart"},

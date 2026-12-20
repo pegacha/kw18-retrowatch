@@ -9,6 +9,7 @@
 #include "drivers.h"
 #include "face.h"
 #include "face_builtin.h"
+#include "face_store.h"
 #include "heart.h"
 #include "history.h"
 #include "inputs.h"
@@ -245,11 +246,22 @@ static void face_values(face_values_t *values)
 		hour = hour % 12 == 0 ? 12 : hour % 12;
 	}
 	values->hour = hour;
+	values->hour24 = now.hour;
 	values->minute = now.minute;
 	values->second = now.second;
 	values->month = now.month;
 	values->day = now.day;
-	values->steps = history_steps_today();
+	values->weekday = now.weekday;
+	values->year = now.year;
+	u32 steps = history_steps_today();
+	values->steps = steps;
+	values->step_goal = profile_step_goal();
+	values->distance_m = profile_distance_m(steps);
+	values->kcal = profile_kcal(steps);
+	sleep_summary_t night;
+	history_last_night(&night);
+	values->sleep_minutes = night.total;
+	values->heart = heart_last_bpm();
 	values->battery = battery_percent();
 	values->bluetooth = bluetooth_connected();
 	values->charging = inputs_charging();
@@ -259,7 +271,7 @@ static void face_values(face_values_t *values)
 	values->fahrenheit = weather_fahrenheit();
 }
 
-static void draw_clock(int everything)
+static __attribute__((noinline)) void draw_clock(int everything)
 {
 	face_values_t values;
 	face_values(&values);
@@ -322,7 +334,7 @@ static char *add_clock_time(char *out, u32 local_seconds)
 }
 
 // The messages screen: how many, and the newest; a hold opens the reader.
-static void draw_message_list(void)
+static __attribute__((noinline)) void draw_message_list(void)
 {
 	char text[MAX_FIELD_TEXT + 1];
 	draw_field(0, 4, 4, "MESSAGES", ACCENT, 2);
@@ -344,7 +356,7 @@ static void draw_message_list(void)
 }
 
 // The reader: one message a page at a time, the newest first.
-static void draw_message(void)
+static __attribute__((noinline)) void draw_message(void)
 {
 	const message_t *message = messages_get(reading_index);
 	if (!message) {
@@ -383,7 +395,7 @@ static void draw_info_line(int row, const char *text)
 
 // Built and drawn a line at a time: one line's buffer on the stack, not all
 // eight (the stack is short; see stack_check.h).
-static void draw_info(void)
+static __attribute__((noinline)) void draw_info(void)
 {
 	char line[MAX_FIELD_TEXT + 1];
 	char *end;
@@ -451,7 +463,7 @@ static void draw_find(void)
 
 // Heart rate: arriving here starts a measurement (heart.h), lit until it's
 // done; then its result, or NO READING.
-static void draw_heart(void)
+static __attribute__((noinline)) void draw_heart(void)
 {
 	char text[MAX_FIELD_TEXT + 1];
 	draw_field(0, 4, 4, "HEART RATE", ACCENT, 2);
@@ -475,7 +487,7 @@ static void draw_heart(void)
 }
 
 // The phone's music: a touch plays or pauses, a 3 s hold skips a track.
-static void draw_music(void)
+static __attribute__((noinline)) void draw_music(void)
 {
 	draw_field(0, 4, 4, "MUSIC", ACCENT, 2);
 	if (!bluetooth_connected()) {
@@ -488,7 +500,7 @@ static void draw_music(void)
 }
 
 // Rings the phone until a second touch, or leaving the screen.
-static void draw_find_phone(void)
+static __attribute__((noinline)) void draw_find_phone(void)
 {
 	draw_field(0, 4, 4, "FIND PHONE", ACCENT, 2);
 	if (!bluetooth_connected()) {
@@ -519,7 +531,7 @@ static char *add_duration(char *out, u32 minutes)
 }
 
 // Today: steps, distance, energy and how far to the goal.
-static void draw_activity(void)
+static __attribute__((noinline)) void draw_activity(void)
 {
 	char text[MAX_FIELD_TEXT + 1];
 	u32 steps = history_steps_today();
@@ -541,7 +553,7 @@ static void draw_activity(void)
 }
 
 // Last night, or the night going on: total, deep and light.
-static void draw_sleep(void)
+static __attribute__((noinline)) void draw_sleep(void)
 {
 	char text[MAX_FIELD_TEXT + 1];
 	sleep_summary_t night;
@@ -564,7 +576,7 @@ static void draw_sleep(void)
 }
 
 // MM:SS.t, and what a hold does next.
-static void draw_stopwatch(void)
+static __attribute__((noinline)) void draw_stopwatch(void)
 {
 	char text[MAX_FIELD_TEXT + 1];
 	u32 ms = stopwatch_elapsed_ms(wall_clock_uptime_ms());
@@ -585,7 +597,7 @@ static void draw_stopwatch(void)
 }
 
 // A hold opens the menu: a press moves between its choices, a hold does it.
-static void draw_power(void)
+static __attribute__((noinline)) void draw_power(void)
 {
 	draw_field(0, 4, 4, "POWER", ACCENT, 2);
 	if (power_choice == POWER_NO_MENU) {
@@ -600,7 +612,7 @@ static void draw_power(void)
 }
 
 // The app's camera: a press takes a photo, a hold closes it.
-static void draw_camera(void)
+static __attribute__((noinline)) void draw_camera(void)
 {
 	char text[MAX_FIELD_TEXT + 1];
 	draw_field(0, 4, 4, "CAMERA", ACCENT, 2);
@@ -1118,7 +1130,9 @@ void screens_init(restore_report_t *report)
 {
 	restore_report = report;
 	update_progress_on_result(show_update_result);
-	face_load(face_builtin, face_builtin_size);
+	// The face the app sent, if one checks out; the built-in one otherwise.
+	face_load(face_builtin, 0, face_builtin_size);
+	face_store_load();
 	lcd_init(LCD_PANEL_TYPE9);  // the KW18's panel; see lcd.h
 	show(SCREEN_CLOCK);
 }
@@ -1381,8 +1395,23 @@ int screens_face_has_colour(int index)
 
 // Called from the command handler: the face redraws on the main loop's
 // next pass, all of it if the background changed.
+void screens_face_changed(void)
+{
+	background_changed = 1;
+}
+
+void screens_use_builtin_face(void)
+{
+	face_load(face_builtin, 0, face_builtin_size);
+	background_changed = 1;
+}
+
+// The app's colours are for the built-in face: a face it sent has its own.
 void screens_set_face_colour(int index, u32 rgb)
 {
+	if (face_store_in_use()) {
+		return;
+	}
 	face_set_colour(index, rgb);
 	if (index == 0) {
 		background_changed = 1;

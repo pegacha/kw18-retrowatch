@@ -110,20 +110,21 @@ def build_face(graphics):
 
     for address, x, y, width, height in stock.FACE_2_BOX:
         part = face.add_asset(picture_as_mask(graphics, address, width, height))
-        face.add_element(rwf.STATIC, x, y, part)
+        face.image(x, y, part)
 
-    face.add_element(rwf.WEATHER, 71, 7, icons)
-    face.add_element(rwf.TEMPERATURE, 94, 13, small, asset2=minus, asset3=units)
-    face.add_element(rwf.INDICATOR, 130, 13, bluetooth, source=rwf.BLUETOOTH)
-    face.add_element(rwf.LEVEL, 140, 15, battery, source=rwf.BATTERY, count=5)
-    face.add_element(rwf.NUMBER, 14, 42, big, source=rwf.HOUR, count=2, advance=20)
-    face.add_element(rwf.STATIC, 54, 42, colon, flags=rwf.BLINK)
-    face.add_element(rwf.NUMBER, 65, 42, big, source=rwf.MINUTE, count=2, advance=21)
-    face.add_element(rwf.NUMBER, 10, 6, small, source=rwf.MONTH, count=2)
-    face.add_element(rwf.STATIC, 26, 6, dot)
-    face.add_element(rwf.NUMBER, 30, 6, small, source=rwf.DAY, count=2)
-    face.add_element(rwf.NUMBER, 10, 22, small, source=rwf.STEPS, count=5)
-    face.add_element(rwf.NUMBER, 114, 50, mid, source=rwf.SECOND, count=2)
+    zeros = rwf.LEADING_ZEROS
+    face.glyph(71, 7, icons, rwf.WEATHER_ICON, 0, 5)
+    face.temperature(94, 13, small, minus, units)
+    face.indicator(130, 13, bluetooth, rwf.BLUETOOTH)
+    face.glyph(140, 15, battery, rwf.BATTERY, 0, 99)  # a fifth of the range a level
+    face.number(14, 42, big, rwf.HOUR, 2, advance=20, flags=zeros)
+    face.image(54, 42, colon, flags=rwf.BLINK)
+    face.number(65, 42, big, rwf.MINUTE, 2, advance=21, flags=zeros)
+    face.number(10, 6, small, rwf.MONTH, 2, flags=zeros)
+    face.image(26, 6, dot)
+    face.number(30, 6, small, rwf.DAY, 2, flags=zeros)
+    face.number(10, 22, small, rwf.STEPS, 5, flags=zeros)
+    face.number(114, 50, mid, rwf.SECOND, 2, flags=zeros)
     return face.to_bytes()
 
 
