@@ -76,6 +76,18 @@ sealed interface WatchReply {
     /** The reject key on the watch's incoming-call screen. */
     data object RejectCall : WatchReply
 
+    /** A face transfer under way (RetroWatch 31): sectors of its slot erased and needed. */
+    data class FaceProgress(val error: Int, val erased: Int, val needed: Int) : WatchReply
+
+    /** Bytes of a face the watch didn't take; it wants them from [next] on. */
+    data class FaceDataRefused(val error: Int, val next: Int) : WatchReply
+
+    /** A face transfer's end: 0 once the face is drawn (see [FaceTransfer.describe]). */
+    data class FaceResult(val code: Int) : WatchReply
+
+    /** Whether the watch draws a face the app sent, or its built-in one. */
+    data class FaceInUse(val custom: Boolean) : WatchReply
+
     data class Unknown(val hex: String) : WatchReply
 }
 
@@ -98,6 +110,7 @@ object ReplyParser {
 
     fun parse(packet: ByteArray): WatchReply {
         if (packet.isEmpty()) return WatchReply.Unknown("")
+        FaceTransfer.parse(packet)?.let { return it }
         val opcodeByte = packet.byteAt(0)
 
         return when (Opcode.fromCode(opcodeByte)) {

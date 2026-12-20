@@ -48,6 +48,7 @@ import io.github.pegacha.retrowatch.R
 import io.github.pegacha.retrowatch.ble.ConnectionState
 import io.github.pegacha.retrowatch.protocol.Alarm
 import io.github.pegacha.retrowatch.protocol.DailyReminders
+import io.github.pegacha.retrowatch.protocol.FaceTransfer
 import io.github.pegacha.retrowatch.protocol.TimeWindow
 import io.github.pegacha.retrowatch.protocol.WatchCommands
 import io.github.pegacha.retrowatch.protocol.WatchLanguage
@@ -93,6 +94,8 @@ fun SettingsTab(viewModel: MainViewModel, modifier: Modifier, onOpenAppearance: 
     val status by viewModel.watchStatus.collectAsStateWithLifecycle()
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
     val updates by viewModel.updates.collectAsStateWithLifecycle()
+    val faceSend by viewModel.faceSend.collectAsStateWithLifecycle()
+    val connected = status.connection == ConnectionState.READY
     var draft by remember(saved) { mutableStateOf(saved) }
     var page by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
     BackHandler(enabled = page != null) { page = null }
@@ -120,6 +123,11 @@ fun SettingsTab(viewModel: MainViewModel, modifier: Modifier, onOpenAppearance: 
                             status.batteryPercent,
                             status.activity?.steps,
                             onChange,
+                            faceSend = faceSend,
+                            canSendFaces = connected && status.runningRetroWatch &&
+                                (status.deviceInfo?.firmwareVersion ?: 0) >= FaceTransfer.FIRST_VERSION,
+                            onSendFace = viewModel::sendFace,
+                            onUseBuiltInFace = viewModel::useBuiltInFace,
                         )
                         SettingsPage.DISPLAY -> DisplayPage(draft, onChange)
                         SettingsPage.ALARMS -> AlarmsPage(draft, onChange)

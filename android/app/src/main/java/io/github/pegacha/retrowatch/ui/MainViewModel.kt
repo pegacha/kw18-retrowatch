@@ -11,12 +11,15 @@ import io.github.pegacha.retrowatch.battery.BatteryHistory
 import io.github.pegacha.retrowatch.ble.FoundWatch
 import io.github.pegacha.retrowatch.ble.WatchScanner
 import io.github.pegacha.retrowatch.data.Permissions
+import io.github.pegacha.retrowatch.face.AndroidGlyphs
 import io.github.pegacha.retrowatch.health.HealthConnectState
 import io.github.pegacha.retrowatch.history.HistoryCsv
 import io.github.pegacha.retrowatch.history.HistoryState
 import io.github.pegacha.retrowatch.notifications.NotificationApp
 import io.github.pegacha.retrowatch.phone.CallRejecter
 import io.github.pegacha.retrowatch.phone.PhoneOptions
+import io.github.pegacha.retrowatch.protocol.FaceDesign
+import io.github.pegacha.retrowatch.protocol.FaceTemplates
 import io.github.pegacha.retrowatch.protocol.NotificationType
 import io.github.pegacha.retrowatch.protocol.WatchReply
 import io.github.pegacha.retrowatch.service.WatchService
@@ -176,6 +179,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun findWatch(enabled: Boolean) = watchManager.findWatch(enabled)
 
+    private val _faceSend = MutableStateFlow(FaceSendState())
+
+    /** A face being sent to the watch, or how the last one went. */
+    val faceSend: StateFlow<FaceSendState> = _faceSend.asStateFlow()
+
+    /** Builds the face from [design] and sends it; the watch draws it once all of it is there. */
+    fun sendFace(design: FaceDesign) {
+        if (_faceSend.value.sending) return
+        viewModelScope.launch {
+            _faceSend.value = FaceSendState(sending = true)
+            val face = withContext(Dispatchers.Default) { FaceTemplates(AndroidGlyphs).build(design).bytes }
+            val problem = watchManager.sendFace(face) { percent -> _faceSend.update { it.copy(percent = percent) } }
+            _faceSend.value = FaceSendState(message = if (problem == null) "On the watch now." else "Not sent: $problem.")
+        }
+    }
+
+    fun useBuiltInFace() {
+        if (_faceSend.value.sending) return
+        viewModelScope.launch {
+            val done = watchManager.useBuiltInFace()
+            _faceSend.value = FaceSendState(message = if (done) "The watch shows its built-in face again." else "The watch didn't answer.")
+        }
+    }
+
     fun restartWatch() = watchManager.restartWatch()
 
     fun clearWatchData() = watchManager.clearWatchData()
@@ -205,3 +232,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         const val SCAN_DURATION_MS = 15_000L
     }
 }
+
+/** A face on its way to the watch: [percent] sent while [sending]; afterwards [message] says how it went. */
+data class FaceSendState(val sending: Boolean = false, val percent: Int = 0, val message: String? = null)

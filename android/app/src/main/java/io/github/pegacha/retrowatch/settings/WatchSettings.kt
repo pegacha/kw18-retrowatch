@@ -3,6 +3,7 @@ package io.github.pegacha.retrowatch.settings
 import io.github.pegacha.retrowatch.protocol.Alarm
 import io.github.pegacha.retrowatch.protocol.DailyReminders
 import io.github.pegacha.retrowatch.protocol.FaceCommands
+import io.github.pegacha.retrowatch.protocol.FaceDesign
 import io.github.pegacha.retrowatch.protocol.SedentaryReminder
 import io.github.pegacha.retrowatch.protocol.TimeWindow
 import io.github.pegacha.retrowatch.protocol.UserProfile
@@ -55,6 +56,8 @@ data class WatchSettings(
     val faceColour: Int = FaceCommands.DEFAULT_MAIN_COLOUR,
     /** RetroWatch only: the face's background colour, RGB888. */
     val faceBackground: Int = FaceCommands.DEFAULT_BACKGROUND,
+    /** RetroWatch 31 and later: the face made from a template; sent only when asked. */
+    val faceDesign: FaceDesign = FaceDesign(),
 ) {
     /** The alarms the user sets here; the Sleep as Android slot is left out when it follows that app. */
     val ownAlarms: List<Alarm>

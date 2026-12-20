@@ -4,7 +4,12 @@ import android.content.Context
 import androidx.core.content.edit
 import io.github.pegacha.retrowatch.protocol.Alarm
 import io.github.pegacha.retrowatch.protocol.DailyReminders
+import io.github.pegacha.retrowatch.protocol.FaceDesign
+import io.github.pegacha.retrowatch.protocol.FaceFont
+import io.github.pegacha.retrowatch.protocol.FaceInfo
+import io.github.pegacha.retrowatch.protocol.FaceTemplate
 import io.github.pegacha.retrowatch.protocol.SedentaryReminder
+import io.github.pegacha.retrowatch.protocol.TextEffect
 import io.github.pegacha.retrowatch.protocol.TimeWindow
 import io.github.pegacha.retrowatch.protocol.UserProfile
 import io.github.pegacha.retrowatch.protocol.WatchLanguage
@@ -57,6 +62,7 @@ class WatchSettingsStore(context: Context) {
         put("autoMeasure", settings.autoMeasure)
         put("faceColour", settings.faceColour)
         put("faceBackground", settings.faceBackground)
+        put("faceDesign", settings.faceDesign.toJson())
         put("alarms", JSONArray(settings.alarms.map { alarm ->
             JSONObject().apply {
                 put("enabled", alarm.enabled)
@@ -94,6 +100,7 @@ class WatchSettingsStore(context: Context) {
             autoMeasure = json.optBoolean("autoMeasure", defaults.autoMeasure),
             faceColour = json.optInt("faceColour", defaults.faceColour),
             faceBackground = json.optInt("faceBackground", defaults.faceBackground),
+            faceDesign = json.optJSONObject("faceDesign")?.toFaceDesign() ?: defaults.faceDesign,
             screenOnSeconds = json.optInt("screenOnSeconds", defaults.screenOnSeconds),
             watchName = json.optString("watchName", defaults.watchName),
             profile = UserProfile(
@@ -124,6 +131,35 @@ class WatchSettingsStore(context: Context) {
     private fun JSONObject.toDailyReminders(): DailyReminders {
         val times = getJSONArray("times")
         return DailyReminders(getBoolean("enabled"), (0 until times.length()).map { LocalTime.parse(times.getString(it)) })
+    }
+
+    private fun FaceDesign.toJson() = JSONObject().apply {
+        put("template", template.name)
+        put("font", font.name)
+        put("effect", effect.name)
+        put("background", background)
+        put("main", main)
+        put("accent", accent)
+        put("effectColour", effectColour)
+        put("seconds", seconds)
+        put("info", JSONArray(info.map { it.name }))
+    }
+
+    // Names this app version doesn't know fall back to the defaults.
+    private fun JSONObject.toFaceDesign(): FaceDesign {
+        val defaults = FaceDesign()
+        val infoNames = optJSONArray("info")?.let { array -> (0 until array.length()).map { array.getString(it) } }
+        return FaceDesign(
+            template = FaceTemplate.entries.firstOrNull { it.name == optString("template") } ?: defaults.template,
+            font = FaceFont.entries.firstOrNull { it.name == optString("font") } ?: defaults.font,
+            effect = TextEffect.entries.firstOrNull { it.name == optString("effect") } ?: defaults.effect,
+            background = optInt("background", defaults.background),
+            main = optInt("main", defaults.main),
+            accent = optInt("accent", defaults.accent),
+            effectColour = optInt("effectColour", defaults.effectColour),
+            seconds = optBoolean("seconds", defaults.seconds),
+            info = infoNames?.mapNotNull { name -> FaceInfo.entries.firstOrNull { it.name == name } }?.toSet() ?: defaults.info,
+        )
     }
 
     private fun ScheduledSwitch.toJson() = JSONObject().apply {

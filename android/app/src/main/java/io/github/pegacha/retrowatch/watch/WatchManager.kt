@@ -9,6 +9,7 @@ import io.github.pegacha.retrowatch.ble.WatchConnection
 import io.github.pegacha.retrowatch.data.WatchPreferences
 import io.github.pegacha.retrowatch.protocol.DumperCommands
 import io.github.pegacha.retrowatch.protocol.DumperReply
+import io.github.pegacha.retrowatch.protocol.FaceTransfer
 import io.github.pegacha.retrowatch.protocol.FlashBanks
 import io.github.pegacha.retrowatch.protocol.NotificationType
 import io.github.pegacha.retrowatch.protocol.Opcode
@@ -20,6 +21,7 @@ import io.github.pegacha.retrowatch.protocol.WatchFirmware
 import io.github.pegacha.retrowatch.protocol.WatchReply
 import io.github.pegacha.retrowatch.protocol.WeatherReport
 import java.time.LocalDateTime
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.CRC32
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -185,6 +187,80 @@ class WatchManager(
      */
     suspend fun sendDumperCommand(packet: ByteArray): Boolean =
         _status.value.runningOurFirmware && !_status.value.updating && connection.write(listOf(packet))
+
+    /**
+     * Sends a face file (see FaceTransfer) and has the watch draw it. Needs RetroWatch 31 or later.
+     * The watch first erases the flash slot it goes into, then takes the bytes, paced as for an
+     * update; if it refuses some, the transfer goes back to where it is. [onProgress] gets the
+     * percentage sent. Returns null once the face is drawn, or why not.
+     */
+    suspend fun sendFace(face: ByteArray, onProgress: (Int) -> Unit): String? {
+        val info = _status.value.deviceInfo
+        if (!isConnected || info == null) return "the watch isn't connected"
+        if (info.firmware != WatchFirmware.RETROWATCH || info.firmwareVersion < FaceTransfer.FIRST_VERSION) {
+            return "the watch needs RetroWatch ${FaceTransfer.FIRST_VERSION} or later"
+        }
+        if (_status.value.updating) return "an update is under way"
+
+        // The slot is erased a sector every 150 ms; ask until it's done.
+        val erasingUntil = SystemClock.elapsedRealtime() + FACE_ERASE_TIMEOUT_MS
+        while (true) {
+            val progress = awaitReply(FaceTransfer.begin(face.size)) { it is WatchReply.FaceProgress } as WatchReply.FaceProgress?
+                ?: return "the watch didn't answer"
+            if (progress.error != 0) return FaceTransfer.describe(progress.error)
+            if (progress.needed > 0 && progress.erased >= progress.needed) break
+            if (SystemClock.elapsedRealtime() > erasingUntil) return "the watch didn't get its flash ready"
+            delay(FACE_ERASE_POLL_MS)
+        }
+
+        // Where the watch wants the bytes from after refusing some; -1 while it takes them.
+        val refusedAt = AtomicInteger(-1)
+        val refusals = scope.launch {
+            replies.collect { if (it is WatchReply.FaceDataRefused) refusedAt.set(it.next) }
+        }
+        try {
+            var offset = 0
+            var goingBack = 0
+            while (true) {
+                while (offset < face.size) {
+                    val back = refusedAt.getAndSet(-1)
+                    if (back >= 0) {
+                        if (++goingBack > MAX_FACE_RESENDS) return "the watch kept refusing the face's bytes"
+                        offset = back
+                    }
+                    if (!connection.write(listOf(FaceTransfer.data(face, offset)))) return "the link dropped"
+                    offset += FaceTransfer.CHUNK
+                    onProgress(minOf(offset, face.size) * 100 / face.size)
+                    delay(OUR_PACKET_PAUSE_MS)
+                }
+                // A refusal of the last bytes may still be on its way.
+                delay(FACE_LAST_REFUSAL_MS)
+                val back = refusedAt.getAndSet(-1)
+                if (back < 0) break
+                if (++goingBack > MAX_FACE_RESENDS) return "the watch kept refusing the face's bytes"
+                offset = back
+            }
+        } finally {
+            refusals.cancel()
+        }
+        val result = awaitReply(FaceTransfer.finish()) { it is WatchReply.FaceResult } as WatchReply.FaceResult?
+            ?: return "the watch didn't answer"
+        return if (result.code == 0) null else FaceTransfer.describe(result.code)
+    }
+
+    /** Back to the watch's built-in face. Returns false if the watch didn't confirm it. */
+    suspend fun useBuiltInFace(): Boolean =
+        awaitReply(FaceTransfer.useBuiltIn()) { it is WatchReply.FaceInUse } != null
+
+    /** Sends [packet] and waits for the first reply that [matches], or null after a while. */
+    private suspend fun awaitReply(packet: ByteArray, matches: (WatchReply) -> Boolean): WatchReply? = coroutineScope {
+        val answer = async(start = CoroutineStart.UNDISPATCHED) { replies.first(matches) }
+        if (!connection.write(listOf(packet))) {
+            answer.cancel()
+            return@coroutineScope null
+        }
+        withTimeoutOrNull(STATUS_TIMEOUT_MS) { answer.await() }.also { if (it == null) answer.cancel() }
+    }
 
     /**
      * Sends a whole firmware update (see TelinkOta). Everything else the app would send waits
@@ -553,6 +629,10 @@ class WatchManager(
         const val STATUS_TIMEOUT_MS = 3_000L
         private val ERASED_SECTOR_CRC = CRC32().apply { update(ByteArray(FlashBanks.SECTOR_SIZE) { -1 }) }.value.toInt()
         const val OUR_PACKET_PAUSE_MS = 15L
+        private const val FACE_ERASE_TIMEOUT_MS = 15_000L
+        private const val FACE_ERASE_POLL_MS = 300L
+        private const val FACE_LAST_REFUSAL_MS = 500L
+        private const val MAX_FACE_RESENDS = 5
         const val FAST_LINK_WAIT_MS = 3_000L
         const val BANK_HEADER_BLOCKS = 2
 

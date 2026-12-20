@@ -1,0 +1,389 @@
+package io.github.pegacha.retrowatch.protocol
+
+import java.time.DayOfWeek
+import java.time.Month
+import java.time.format.TextStyle
+import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+/** Fonts the phone draws text in; the app maps each to one of Android's own. */
+enum class FaceFont(val label: String) {
+    SANS("Sans"),
+    CONDENSED("Condensed"),
+    BLACK("Black"),
+    SERIF("Serif"),
+    MONO("Mono"),
+    TYPEWRITER("Typewriter"),
+    CASUAL("Casual"),
+    CURSIVE("Cursive"),
+}
+
+/**
+ * Draws text into a 1-bit mask: the whole line's height (the same for any text in that font
+ * and size, the baseline at the same row), as wide as the text advances. The app draws with
+ * Android's fonts; tests use a stand-in.
+ */
+fun interface GlyphRenderer {
+    fun render(text: String, font: FaceFont, sizePx: Int): Mask
+}
+
+enum class FaceTemplate(val label: String) {
+    DIGITAL("Digital"),
+    ANALOG("Analog"),
+    POLAR("Polar"),
+    BARS("Bars"),
+}
+
+/** What a template can show besides the time. */
+enum class FaceInfo(val label: String) {
+    WEEKDAY("Weekday"),
+    DATE("Date"),
+    STEPS("Steps"),
+    HEART("Heart rate"),
+    BATTERY("Battery"),
+}
+
+/** A face made from a template and its options. Colours are RGB888. */
+data class FaceDesign(
+    val template: FaceTemplate = FaceTemplate.DIGITAL,
+    val font: FaceFont = FaceFont.SANS,
+    val effect: TextEffect = TextEffect.NONE,
+    val background: Int = 0x000000,
+    val main: Int = 0xFFD600,
+    val accent: Int = 0xFF8C1E,
+    val effectColour: Int = 0x7A3A00,
+    val seconds: Boolean = true,
+    val info: Set<FaceInfo> = setOf(FaceInfo.WEEKDAY, FaceInfo.DATE, FaceInfo.STEPS, FaceInfo.BATTERY),
+)
+
+/** A built face, and what didn't fit on it. */
+class BuiltFace(val bytes: ByteArray, val leftOut: Set<FaceInfo>)
+
+/**
+ * Builds faces from templates. Text, in the design's font, gets its effect worked out here as a
+ * second mask in the effect colour, drawn under it. Names of weekdays and months are in [locale].
+ */
+class FaceTemplates(private val renderer: GlyphRenderer, private val locale: Locale = Locale.getDefault()) {
+
+    fun build(design: FaceDesign): BuiltFace {
+        val face = FaceBuilder(listOf(design.background, design.main, design.accent, design.effectColour, dim(design)))
+        val text = Text(face, design)
+        val leftOut = when (design.template) {
+            FaceTemplate.DIGITAL -> digital(face, text, design)
+            FaceTemplate.ANALOG -> analog(face, text, design)
+            FaceTemplate.POLAR -> polar(face, text, design)
+            FaceTemplate.BARS -> bars(face, text, design)
+        }
+        return BuiltFace(face.toBytes(), leftOut)
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Text in the design's font, each piece with its effect under it.
+
+    private class Strip(val text: Int, val effect: Int?, val width: Int, val height: Int)
+
+    private inner class Text(val face: FaceBuilder, val design: FaceDesign) {
+        val pad = design.effect.padding
+        private val made = mutableMapOf<String, Strip>()
+
+        fun strip(glyphs: List<Mask>): Strip {
+            val text = face.addMasks(glyphs)
+            val effect = if (design.effect == TextEffect.NONE) null else face.addMasks(glyphs.map { design.effect.under(it) })
+            return Strip(text, effect, glyphs[0].width, glyphs[0].height)
+        }
+
+        // Each strip once, however many elements use it.
+        fun digits(sizePx: Int) = made.getOrPut("digits $sizePx") { strip(digitMasks(design.font, sizePx)) }
+
+        fun names(names: List<String>, sizePx: Int) =
+            made.getOrPut("$names $sizePx") { strip(nameMasks(names, design.font, sizePx)) }
+
+        fun number(x: Int, y: Int, s: Strip, source: Int, places: Int, colour: Int = MAIN, flags: Int = 0, advance: Int = s.width) {
+            s.effect?.let { face.number(x - pad, y - pad, it, source, places, advance, EFFECT, flags) }
+            face.number(x, y, s.text, source, places, advance, colour, flags)
+        }
+
+        fun glyph(x: Int, y: Int, s: Strip, source: Int, low: Int, high: Int, colour: Int = MAIN) {
+            s.effect?.let { face.glyph(x - pad, y - pad, it, source, low, high, EFFECT) }
+            face.glyph(x, y, s.text, source, low, high, colour)
+        }
+
+        fun image(x: Int, y: Int, s: Strip, colour: Int = MAIN, flags: Int = 0) {
+            s.effect?.let { face.image(x - pad, y - pad, it, colour = EFFECT, flags = flags) }
+            face.image(x, y, s.text, colour = colour, flags = flags)
+        }
+    }
+
+    /** The digits 0-9, each centred in a cell as wide as the widest, rows cut to the ink. */
+    private fun digitMasks(font: FaceFont, sizePx: Int): List<Mask> =
+        sameSize((0..9).map { renderer.render(it.toString(), font, sizePx) }, centred = true)
+
+    private fun nameMasks(names: List<String>, font: FaceFont, sizePx: Int): List<Mask> =
+        sameSize(names.map { renderer.render(it, font, sizePx) }, centred = false)
+
+    /** Masks cut to the rows any of them uses, then made as wide as the widest. */
+    private fun sameSize(masks: List<Mask>, centred: Boolean): List<Mask> {
+        val inked = masks.flatMap { m -> (0 until m.height).filter { y -> (0 until m.width).any { m[it, y] } } }
+        val top = inked.minOrNull() ?: 0
+        val bottom = inked.maxOrNull() ?: 0
+        val lefts = masks.map { m -> (0 until m.width).firstOrNull { x -> (0 until m.height).any { m[x, it] } } ?: 0 }
+        val rights = masks.map { m -> (m.width - 1 downTo 0).firstOrNull { x -> (0 until m.height).any { m[x, it] } } ?: 0 }
+        val inkWidths = masks.indices.map { rights[it] - lefts[it] + 1 }
+        val width = inkWidths.max().coerceIn(1, 255)
+        val height = (bottom - top + 1).coerceIn(1, 255)
+        return masks.mapIndexed { i, m ->
+            val out = Mask(width, height)
+            val shift = if (centred) (width - inkWidths[i]) / 2 else 0
+            for (y in 0 until height) for (x in 0 until inkWidths[i]) {
+                if (m[lefts[i] + x, top + y]) out[x + shift, y] = true
+            }
+            out
+        }
+    }
+
+    private fun weekdayNames() = DayOfWeek.entries.let { days ->
+        // Sunday first, as the watch counts.
+        listOf(days.last()) + days.dropLast(1)
+    }.map { shortName(it.getDisplayName(TextStyle.SHORT, locale)) }
+
+    private fun monthNames() = Month.entries.map { shortName(it.getDisplayName(TextStyle.SHORT, locale)) }
+
+    /** Some languages' "short" names are the whole word ("domingo"): three letters at most. */
+    private fun shortName(name: String) = name.trimEnd('.').take(3).uppercase(locale)
+
+    // ---------------------------------------------------------------------------------------
+    // Information beside or under the time.
+
+    /** A column from [x] down, a row per item; the battery as a bar on the right edge. */
+    private fun infoColumn(face: FaceBuilder, text: Text, design: FaceDesign, x: Int): Set<FaceInfo> {
+        val leftOut = mutableSetOf<FaceInfo>()
+        val right = if (FaceInfo.BATTERY in design.info) WIDTH - 6 else WIDTH
+        if (FaceInfo.BATTERY in design.info) {
+            face.bar(WIDTH - 4, 6, 3, HEIGHT - 12, FaceBuilder.BATTERY, 100, colour = MAIN, track = DIM, flags = FaceBuilder.VERTICAL)
+        }
+        var y = 4
+        for (info in design.info.sorted().filter { it != FaceInfo.BATTERY }) {
+            val height = if (y + SMALL_TEXT <= HEIGHT) drawInfo(face, text, design, info, x, y, right - x, SMALL_TEXT) else null
+            if (height == null) {
+                leftOut += info
+            } else {
+                y += height + 5
+            }
+        }
+        return leftOut
+    }
+
+    /** A row along the bottom from the left, the battery at the right end. */
+    private fun infoRow(face: FaceBuilder, text: Text, design: FaceDesign, y: Int): Set<FaceInfo> {
+        val leftOut = mutableSetOf<FaceInfo>()
+        var right = WIDTH - 2
+        if (FaceInfo.BATTERY in design.info) {
+            face.bar(WIDTH - 16, y + 3, 14, 7, FaceBuilder.BATTERY, 100, colour = MAIN, track = DIM)
+            right = WIDTH - 20
+        }
+        var x = 2 + text.pad
+        for (info in design.info.sorted().filter { it != FaceInfo.BATTERY }) {
+            val width = measureInfo(text, design, info, SMALL_TEXT)
+            if (x + width > right) {
+                leftOut += info
+                continue
+            }
+            drawInfo(face, text, design, info, x, y, width, SMALL_TEXT)
+            x += width + 7
+        }
+        return leftOut
+    }
+
+    private fun measureInfo(text: Text, design: FaceDesign, info: FaceInfo, size: Int): Int = when (info) {
+        FaceInfo.WEEKDAY -> nameMasks(weekdayNames(), design.font, size)[0].width
+        FaceInfo.DATE -> 2 * digitMasks(design.font, size)[0].width + DATE_GAP + 2 * text.pad + nameMasks(monthNames(), design.font, size)[0].width
+        FaceInfo.STEPS -> STEP_ICON.width + 2 + 5 * digitMasks(design.font, size)[0].width
+        FaceInfo.HEART -> HEART_ICON.width + 2 + 3 * digitMasks(design.font, size)[0].width
+        FaceInfo.BATTERY -> 14
+    }
+
+    /** Draws one item; returns its height, or null if it doesn't fit in [width]. */
+    private fun drawInfo(face: FaceBuilder, text: Text, design: FaceDesign, info: FaceInfo, x: Int, y: Int, width: Int, size: Int): Int? {
+        if (measureInfo(text, design, info, size) > width) return null
+        return when (info) {
+            FaceInfo.WEEKDAY -> {
+                val names = text.names(weekdayNames(), size)
+                text.glyph(x, y, names, FaceBuilder.WEEKDAY, 0, 6, colour = ACCENT)
+                names.height
+            }
+            FaceInfo.DATE -> {
+                val digits = text.digits(size)
+                val months = text.names(monthNames(), size)
+                text.number(x, y, digits, FaceBuilder.DAY, 2)
+                text.glyph(x + 2 * digits.width + DATE_GAP + 2 * text.pad, y, months, FaceBuilder.MONTH, 1, 12)
+                maxOf(digits.height, months.height)
+            }
+            FaceInfo.STEPS -> {
+                val digits = text.digits(size)
+                face.image(x, y + (digits.height - STEP_ICON.height) / 2, face.addMasks(listOf(STEP_ICON)), colour = ACCENT)
+                text.number(x + STEP_ICON.width + 2, y, digits, FaceBuilder.STEPS, 5)
+                digits.height
+            }
+            FaceInfo.HEART -> {
+                val digits = text.digits(size)
+                face.image(x, y + (digits.height - HEART_ICON.height) / 2, face.addMasks(listOf(HEART_ICON)), colour = ACCENT)
+                text.number(x + HEART_ICON.width + 2, y, digits, FaceBuilder.HEART, 3, flags = FaceBuilder.HIDE_ZERO)
+                digits.height
+            }
+            FaceInfo.BATTERY -> 0
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // The templates.
+
+    /** Large HH:MM across the top, seconds smaller beside them, the rest along the bottom. */
+    private fun digital(face: FaceBuilder, text: Text, design: FaceDesign): Set<FaceInfo> {
+        val secondsWidth = if (design.seconds) 2 * digitMasks(design.font, SECONDS_TEXT)[0].width + 4 else 0
+        val room = WIDTH - 4 - secondsWidth - 2 * text.pad
+        // The largest size whose HH:MM fits.
+        var size = BIG_TEXT
+        while (size > 16) {
+            val digit = digitMasks(design.font, size)[0]
+            val colon = nameMasks(listOf(":"), design.font, size)[0]
+            if (4 * (digit.width + 1) + colon.width + 2 <= room && digit.height <= 50) break
+            size -= 2
+        }
+        val digits = text.digits(size)
+        val colon = text.names(listOf(":"), size)
+        val advance = digits.width + 1
+        val top = 4 + text.pad
+        var x = 2 + text.pad
+        text.number(x, top, digits, FaceBuilder.HOUR, 2, flags = FaceBuilder.LEADING_ZEROS, advance = advance)
+        x += 2 * advance
+        text.image(x, top + (digits.height - colon.height) / 2, colon, colour = ACCENT, flags = FaceBuilder.BLINK)
+        x += colon.width + 2
+        text.number(x, top, digits, FaceBuilder.MINUTE, 2, flags = FaceBuilder.LEADING_ZEROS, advance = advance)
+        x += 2 * advance + 2
+        if (design.seconds) {
+            val small = text.digits(SECONDS_TEXT)
+            text.number(x, top + digits.height - small.height, small, FaceBuilder.SECOND, 2, colour = ACCENT, flags = FaceBuilder.LEADING_ZEROS)
+        }
+        return infoRow(face, text, design, HEIGHT - 16)
+    }
+
+    /** A dial on the left with hands; the information in a column on the right. */
+    private fun analog(face: FaceBuilder, text: Text, design: FaceDesign): Set<FaceInfo> {
+        val (minor, major) = dialMarks()
+        face.image(0, 0, face.addMasks(listOf(minor)), colour = DIM)
+        face.image(0, 0, face.addMasks(listOf(major)), colour = ACCENT)
+        val leftOut = infoColumn(face, text, design, DIAL + 6)
+        face.hand(CENTRE, CENTRE, FaceBuilder.HALF_DAY_MINUTES, 720, length = 20, width = 4, colour = MAIN)
+        face.hand(CENTRE, CENTRE, FaceBuilder.HOUR_SECONDS, 3600, length = 31, width = 3, colour = MAIN)
+        if (design.seconds) {
+            face.hand(CENTRE, CENTRE, FaceBuilder.SECOND, 60, length = 34, tail = 8, width = 1, colour = ACCENT)
+        }
+        face.arc(CENTRE, CENTRE, 3, 3, 0, 1, colour = ACCENT, track = ACCENT)
+        return leftOut
+    }
+
+    /** Rings for the hours, minutes and seconds, the time small in the middle. */
+    private fun polar(face: FaceBuilder, text: Text, design: FaceDesign): Set<FaceInfo> {
+        face.arc(CENTRE, CENTRE, 38, 7, FaceBuilder.HALF_DAY_MINUTES, 720, colour = MAIN, track = DIM)
+        face.arc(CENTRE, CENTRE, 29, 7, FaceBuilder.HOUR_SECONDS, 3600, colour = ACCENT, track = DIM)
+        if (design.seconds) face.arc(CENTRE, CENTRE, 20, 4, FaceBuilder.SECOND, 60, colour = MAIN, track = DIM)
+        val digits = text.digits(CENTRE_TEXT)
+        val colon = text.names(listOf(":"), CENTRE_TEXT)
+        val width = 4 * digits.width + colon.width + 2
+        var x = CENTRE - width / 2
+        val y = CENTRE - digits.height / 2
+        text.number(x, y, digits, FaceBuilder.HOUR, 2, flags = FaceBuilder.LEADING_ZEROS)
+        x += 2 * digits.width + 1
+        text.image(x, y + (digits.height - colon.height) / 2, colon, flags = FaceBuilder.BLINK)
+        x += colon.width + 1
+        text.number(x, y, digits, FaceBuilder.MINUTE, 2, flags = FaceBuilder.LEADING_ZEROS)
+        return infoColumn(face, text, design, DIAL + 6)
+    }
+
+    /** The hours, minutes and seconds as bars with their numbers; the rest along the bottom. */
+    private fun bars(face: FaceBuilder, text: Text, design: FaceDesign): Set<FaceInfo> {
+        val digits = text.digits(BAR_TEXT)
+        val rows = if (design.seconds) listOf(FaceBuilder.HOUR to 24, FaceBuilder.MINUTE to 60, FaceBuilder.SECOND to 60)
+        else listOf(FaceBuilder.HOUR to 24, FaceBuilder.MINUTE to 60)
+        val numberWidth = 2 * digits.width + 2 * text.pad
+        val barWidth = WIDTH - 6 - numberWidth - 4
+        val pitch = if (design.seconds) 17 else 24
+        rows.forEachIndexed { i, (source, maximum) ->
+            val y = 4 + i * pitch
+            val height = pitch - 6
+            // Hours count to 24 whatever the hour format, so the bar is the same either way.
+            val barSource = if (source == FaceBuilder.HOUR) HOUR24 else source
+            face.bar(2, y, barWidth, height, barSource, maximum, colour = if (i % 2 == 0) MAIN else ACCENT, track = DIM)
+            text.number(2 + barWidth + 4 + text.pad, y + (height - digits.height) / 2, digits, source, 2, flags = FaceBuilder.LEADING_ZEROS)
+        }
+        return infoRow(face, text, design, HEIGHT - 16)
+    }
+
+    /** The dial's marks: every minute small, every five minutes larger. */
+    private fun dialMarks(): Pair<Mask, Mask> {
+        val minor = Mask(DIAL, DIAL)
+        val major = Mask(DIAL, DIAL)
+        for (tick in 0 until 60) {
+            val angle = Math.toRadians(tick * 6.0)
+            val big = tick % 5 == 0
+            val inner = if (tick % 15 == 0) 31.0 else if (big) 33.0 else 35.0
+            val target = if (big) major else minor
+            var r = inner
+            while (r <= 38.0) {
+                val x = (CENTRE + r * sin(angle)).roundToInt()
+                val y = (CENTRE - r * cos(angle)).roundToInt()
+                target[x, y] = true
+                if (big) target[x + 1, y] = true
+                r += 0.5
+            }
+        }
+        return minor to major
+    }
+
+    private fun dim(design: FaceDesign): Int {
+        fun mix(shift: Int) = ((design.main shr shift and 0xFF) + 3 * (design.background shr shift and 0xFF)) / 4
+        return mix(16) shl 16 or (mix(8) shl 8) or mix(0)
+    }
+
+    private companion object {
+        const val WIDTH = 160
+        const val HEIGHT = 80
+        const val DIAL = 80
+        const val CENTRE = 40
+
+        // Palette slots.
+        const val MAIN = 1
+        const val ACCENT = 2
+        const val EFFECT = 3
+        const val DIM = 4
+
+        const val HOUR24 = 12
+        const val DATE_GAP = 4
+
+        // Text sizes, in pixels.
+        const val BIG_TEXT = 50
+        const val SECONDS_TEXT = 16
+        const val SMALL_TEXT = 13
+        const val CENTRE_TEXT = 11
+        const val BAR_TEXT = 12
+
+        val STEP_ICON = Mask.fromRows(
+            ".XX...",
+            "XXX...",
+            "XXX.XX",
+            ".X..XX",
+            "....XX",
+            "....X.",
+        )
+        val HEART_ICON = Mask.fromRows(
+            "..XX.XX..",
+            ".XXXXXXX.",
+            ".XXXXXXX.",
+            "..XXXXX..",
+            "...XXX...",
+            "....X....",
+        )
+    }
+}

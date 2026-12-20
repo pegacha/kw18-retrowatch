@@ -158,6 +158,13 @@ Positions aren't checked: whatever reaches past the screen is cut off.
 RetroWatch command `70` (see the RetroWatch README) replaces the built-in
 face's colours 0 and 1. A face the app sent keeps its own colours.
 
+## Faces from the app
+
+The app makes faces from templates (`FaceTemplates` in the app's protocol
+module; Settings → Watch face → Your own face) with Android's fonts. A text
+effect (drop shadow, glow, outline) is worked out on the phone as a second
+mask in its own colour, drawn under the text: the watch only draws layers.
+
 ## Sending a face
 
 From RetroWatch 31, see the RetroWatch README's commands `79`–`7D`: the
