@@ -125,6 +125,7 @@ fun SettingsTab(viewModel: MainViewModel, modifier: Modifier, onOpenAppearance: 
                             status.batteryPercent,
                             status.activity?.steps,
                             onChange,
+                            googleFonts = viewModel.googleFonts,
                             faceSend = faceSend,
                             connected = connected,
                             takesFaces = status.takesFaces,

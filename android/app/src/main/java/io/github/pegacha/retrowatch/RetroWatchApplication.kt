@@ -6,6 +6,7 @@ import io.github.pegacha.retrowatch.battery.BatteryLog
 import io.github.pegacha.retrowatch.battery.BatteryLogger
 import io.github.pegacha.retrowatch.data.WatchPreferences
 import io.github.pegacha.retrowatch.firmware.FirmwareSender
+import io.github.pegacha.retrowatch.face.GoogleFonts
 import io.github.pegacha.retrowatch.health.HealthConnectExport
 import io.github.pegacha.retrowatch.history.HistoryStore
 import io.github.pegacha.retrowatch.history.HistorySync
@@ -51,6 +52,9 @@ class RetroWatchApplication : Application() {
     lateinit var liveMeasurement: LiveMeasurement
         private set
 
+    lateinit var googleFonts: GoogleFonts
+        private set
+
     lateinit var appearanceStore: AppearanceStore
         private set
 
@@ -87,6 +91,7 @@ class RetroWatchApplication : Application() {
         healthConnectExport = HealthConnectExport(this, historyStore, historySync.state)
         settingsSync = WatchSettingsSync(watchManager, WatchSettingsStore(this))
         liveMeasurement = LiveMeasurement(watchManager, settingsSync)
+        googleFonts = GoogleFonts(this)
         appearanceStore = AppearanceStore(this)
         phoneOptionsStore = PhoneOptionsStore(this)
         batteryAlert = BatteryAlert(this, watchManager, phoneOptionsStore)

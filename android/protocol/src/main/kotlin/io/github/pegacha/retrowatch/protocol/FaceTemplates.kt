@@ -22,7 +22,7 @@ enum class FaceFont(val label: String) {
 
 /**
  * Draws text into a 1-bit mask: the whole line's height (the same for any text in that font
- * and size, the baseline at the same row), as wide as the text advances. The app draws with
+ * and size, the baseline at the same row). Blank columns at the sides are cut off here. The app draws with
  * Android's fonts; tests use a stand-in.
  */
 fun interface GlyphRenderer {
@@ -49,6 +49,8 @@ enum class FaceInfo(val label: String) {
 data class FaceDesign(
     val template: FaceTemplate = FaceTemplate.DIGITAL,
     val font: FaceFont = FaceFont.SANS,
+    /** A family from Google Fonts used in place of [font], or null. */
+    val googleFont: String? = null,
     val effect: TextEffect = TextEffect.NONE,
     val background: Int = 0x000000,
     val main: Int = 0xFFD600,

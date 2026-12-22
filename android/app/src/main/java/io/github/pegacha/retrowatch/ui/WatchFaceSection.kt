@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import io.github.pegacha.retrowatch.R
 import io.github.pegacha.retrowatch.face.AndroidGlyphs
+import io.github.pegacha.retrowatch.face.GoogleFonts
 import io.github.pegacha.retrowatch.protocol.FaceCommands
 import io.github.pegacha.retrowatch.protocol.FaceDesign
 import io.github.pegacha.retrowatch.protocol.FaceFile
@@ -51,6 +52,7 @@ import io.github.pegacha.retrowatch.protocol.FaceTransfer
 import io.github.pegacha.retrowatch.protocol.FaceValues
 import io.github.pegacha.retrowatch.protocol.TextEffect
 import io.github.pegacha.retrowatch.settings.WatchSettings
+import java.io.IOException
 import java.time.LocalDateTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -75,6 +77,7 @@ fun WatchFaceSection(
     batteryPercent: Int?,
     steps: Int?,
     onChange: (WatchSettings) -> Unit,
+    googleFonts: GoogleFonts,
     faceSend: FaceSendState,
     connected: Boolean,
     takesFaces: Boolean,
@@ -85,25 +88,34 @@ fun WatchFaceSection(
     val original = remember { loadBuiltInFace(context) }
     val values = previewValues(batteryPercent, steps)
     val design = settings.faceDesign
-    val preview by produceState<Pair<Bitmap, Set<FaceInfo>>?>(
+    val preview by produceState<FacePreview?>(
         null, settings.originalFace, design, settings.faceColour, settings.faceBackground, values,
     ) {
         value = withContext(Dispatchers.Default) {
             if (settings.originalFace) {
                 original?.let {
                     val colours = mapOf(FaceCommands.MAIN_COLOUR to settings.faceColour, FaceCommands.BACKGROUND to settings.faceBackground)
-                    bitmap(it.render(values, colours)) to emptySet()
+                    FacePreview(bitmap(it.render(values, colours)))
                 }
             } else {
-                val built = FaceTemplates(AndroidGlyphs, context.resources.configuration.locales[0]).build(design)
-                bitmap(FaceFile.parse(built.bytes).render(values)) to built.leftOut
+                val downloaded = try {
+                    design.googleFont?.let { googleFonts.forFace(it) }
+                } catch (e: IOException) {
+                    null
+                }
+                val built = FaceTemplates(AndroidGlyphs(downloaded), context.resources.configuration.locales[0]).build(design)
+                FacePreview(
+                    bitmap(FaceFile.parse(built.bytes).render(values)),
+                    built.leftOut,
+                    missingFont = design.googleFont.takeIf { downloaded == null },
+                )
             }
         }
     }
 
     Section(title = "Watch face", icon = R.drawable.ic_tab_watch) {
         FaceChooser(settings, takesFaces, onChange)
-        preview?.let { (bitmap, leftOut) ->
+        preview?.let { (bitmap, leftOut, missingFont) ->
             Image(
                 bitmap = bitmap.asImageBitmap(),
                 contentDescription = "Preview of the watch face",
@@ -114,17 +126,16 @@ fun WatchFaceSection(
                     .clip(RoundedCornerShape(8.dp)),
             )
             if (leftOut.isNotEmpty()) {
-                Text(
-                    "No room for: " + leftOut.joinToString { it.label.lowercase() } + ".",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
+                PreviewProblem("No room for: " + leftOut.joinToString { it.label.lowercase() } + ".")
+            }
+            if (missingFont != null) {
+                PreviewProblem("Couldn't download $missingFont: drawn in ${design.font.label} here.")
             }
         }
         if (settings.originalFace) {
             OriginalOptions(settings, onChange)
         } else {
-            TemplateOptions(design) { onChange(settings.copy(faceDesign = it)) }
+            TemplateOptions(design, googleFonts) { onChange(settings.copy(faceDesign = it)) }
         }
 
         if (faceSend.sending) {
@@ -148,6 +159,14 @@ fun WatchFaceSection(
             )
         }
     }
+}
+
+/** A face as the watch will draw it, and what couldn't be done as asked. */
+private data class FacePreview(val bitmap: Bitmap, val leftOut: Set<FaceInfo> = emptySet(), val missingFont: String? = null)
+
+@Composable
+private fun PreviewProblem(text: String) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
 }
 
 /** The face to put on the watch, from a drop-down list: the original, or one of the templates. */
@@ -212,8 +231,8 @@ private fun OriginalOptions(settings: WatchSettings, onChange: (WatchSettings) -
 /** A template's options: font, one text effect, what it shows, and its colours. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TemplateOptions(design: FaceDesign, onChange: (FaceDesign) -> Unit) {
-    ChoiceRow("Font", FaceFont.entries, design.font, { it.label }) { onChange(design.copy(font = it)) }
+private fun TemplateOptions(design: FaceDesign, googleFonts: GoogleFonts, onChange: (FaceDesign) -> Unit) {
+    FontChoice(design, googleFonts, onChange)
     ChoiceRow("Text effect", TextEffect.entries, design.effect, { it.label }) { onChange(design.copy(effect = it)) }
 
     Text("Show", style = MaterialTheme.typography.labelLarge)
@@ -233,6 +252,39 @@ private fun TemplateOptions(design: FaceDesign, onChange: (FaceDesign) -> Unit) 
     val parts = listOfNotNull(FaceColour.MAIN, FaceColour.ACCENT, FaceColour.BACKGROUND, FaceColour.EFFECT.takeIf { design.effect != TextEffect.NONE })
     val shown = if (part in parts) part else FaceColour.MAIN
     ColourChoice(parts, shown, { design.colourOf(it) }, onPart = { part = it }) { onChange(design.withColour(shown, it)) }
+}
+
+/** The phone's own fonts, and one from Google Fonts. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FontChoice(design: FaceDesign, googleFonts: GoogleFonts, onChange: (FaceDesign) -> Unit) {
+    var picking by rememberSaveable { mutableStateOf(false) }
+    Text("Font", style = MaterialTheme.typography.labelLarge)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (font in FaceFont.entries) {
+            FilterChip(
+                selected = design.googleFont == null && font == design.font,
+                onClick = { onChange(design.copy(font = font, googleFont = null)) },
+                label = { Text(font.label) },
+            )
+        }
+        FilterChip(
+            selected = design.googleFont != null,
+            onClick = { picking = true },
+            label = { Text(design.googleFont?.let { "$it…" } ?: "Google Fonts…") },
+        )
+    }
+    if (picking) {
+        GoogleFontPicker(
+            fonts = googleFonts,
+            chosen = design.googleFont,
+            onPick = {
+                onChange(design.copy(googleFont = it))
+                picking = false
+            },
+            onClose = { picking = false },
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

@@ -146,6 +146,7 @@ class WatchSettingsStore(context: Context) {
     private fun FaceDesign.toJson() = JSONObject().apply {
         put("template", template.name)
         put("font", font.name)
+        put("googleFont", googleFont)
         put("effect", effect.name)
         put("background", background)
         put("main", main)
@@ -162,6 +163,7 @@ class WatchSettingsStore(context: Context) {
         return FaceDesign(
             template = FaceTemplate.entries.firstOrNull { it.name == optString("template") } ?: defaults.template,
             font = FaceFont.entries.firstOrNull { it.name == optString("font") } ?: defaults.font,
+            googleFont = optString("googleFont").ifEmpty { null },
             effect = TextEffect.entries.firstOrNull { it.name == optString("effect") } ?: defaults.effect,
             background = optInt("background", defaults.background),
             main = optInt("main", defaults.main),

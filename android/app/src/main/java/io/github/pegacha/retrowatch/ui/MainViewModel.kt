@@ -31,6 +31,8 @@ import io.github.pegacha.retrowatch.update.UpdateState
 import io.github.pegacha.retrowatch.watch.MeasurementState
 import io.github.pegacha.retrowatch.watch.WatchStatus
 import io.github.pegacha.retrowatch.weather.WeatherState
+import java.io.IOException
+import java.time.LocalDateTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
@@ -43,8 +45,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.IOException
-import java.time.LocalDateTime
 
 data class PermissionState(
     val allGranted: Boolean = false,
@@ -216,6 +216,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun findWatch(enabled: Boolean) = watchManager.findWatch(enabled)
 
+    val googleFonts = (application as RetroWatchApplication).googleFonts
+
     private val _faceSend = MutableStateFlow(FaceSendState())
 
     /** A face being sent to the watch, or how the last one went. */
@@ -244,7 +246,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun sendFace(design: FaceDesign): String? {
-        val face = withContext(Dispatchers.Default) { FaceTemplates(AndroidGlyphs).build(design).bytes }
+        val downloaded = try {
+            design.googleFont?.let { googleFonts.forFace(it) }
+        } catch (e: IOException) {
+            return "couldn't download the font ${design.googleFont}"
+        }
+        val face = withContext(Dispatchers.Default) { FaceTemplates(AndroidGlyphs(downloaded)).build(design).bytes }
         return watchManager.sendFace(face) { percent -> _faceSend.update { it.copy(percent = percent) } }
     }
 
