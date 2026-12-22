@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.pegacha.retrowatch.R
+import io.github.pegacha.retrowatch.battery.BatteryAnalysis
 import io.github.pegacha.retrowatch.battery.BatteryHistory
 import io.github.pegacha.retrowatch.ble.ConnectionState
 import io.github.pegacha.retrowatch.data.Permissions
@@ -99,7 +100,7 @@ private fun BatterySection(status: WatchStatus, history: BatteryHistory) {
                 }
             }
         }
-        lastCharge(history)?.let { InfoRow("Last charged", it.atZone(ZoneId.systemDefault()).format(chargedFormat)) }
+        BatteryAnalysis.lastCharged(history.readings)?.let { InfoRow("Last charged", it.atZone(ZoneId.systemDefault()).format(chargedFormat)) }
 
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ChartRange.entries.forEach { option ->
@@ -120,10 +121,6 @@ private fun BatterySection(status: WatchStatus, history: BatteryHistory) {
         }
     }
 }
-
-/** When the latest charge ended: the first reading after the last charging or rising one. */
-private fun lastCharge(history: BatteryHistory): Instant? =
-    history.readings.zipWithNext().lastOrNull { (before, after) -> after.charging || after.percent > before.percent }?.second?.time
 
 /** "3 d 4 h", "5 h 10 min". */
 private fun durationLabel(duration: Duration): String = when {

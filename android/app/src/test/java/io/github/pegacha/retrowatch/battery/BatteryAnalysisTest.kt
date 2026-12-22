@@ -62,9 +62,17 @@ class BatteryAnalysisTest {
     fun aWaveringLevelIsNotCharging() {
         val readings = (0..20L).map { reading(it, 80 - it.toInt() + if (it % 2 == 0L) 2 else 0) }
         assertEquals(1, BatteryAnalysis.discharges(readings).size)
+        assertNull(BatteryAnalysis.lastCharged(readings))
         val day = BatteryAnalysis.days(readings, days = 1, ZoneOffset.UTC, LocalDate.parse("2026-12-01")).single()
         assertFalse(day.charged)
         assertEquals(21, day.usedPercent)  // from 82 down to 61
+    }
+
+    @Test
+    fun aSlowRiseIsChargingUntilItStops() {
+        val readings = listOf(50, 52, 53, 54, 55, 55, 54).mapIndexed { hour, percent -> reading(hour.toLong(), percent) }
+        assertEquals(listOf(false, false, true, true, true, false, false), BatteryAnalysis.charging(readings))
+        assertEquals(start.plusSeconds(4 * 3600), BatteryAnalysis.lastCharged(readings))
     }
 
     @Test

@@ -35,16 +35,34 @@ object BatteryAnalysis {
     private const val CHARGING_RISE = 3
 
     /**
-     * Splits readings into stretches without charging, oldest first. A clear rise in percent
-     * counts as charging too, because the watch doesn't always report that it is charging.
+     * For each reading, whether the watch was charging up to it. A clear rise in percent
+     * counts too, because the watch doesn't always report that it is charging.
      */
+    fun charging(readings: List<BatteryReading>): List<Boolean> {
+        var previous = readings.firstOrNull() ?: return emptyList()
+        var wasCharging = false
+        var lowest = previous.percent  // since it was last charged
+        return readings.map { reading ->
+            val rose = reading.percent >= lowest + CHARGING_RISE || (wasCharging && reading.percent > previous.percent)
+            wasCharging = reading.charging || rose
+            lowest = if (wasCharging) reading.percent else minOf(lowest, reading.percent)
+            previous = reading
+            wasCharging
+        }
+    }
+
+    /** When the watch was last seen charging, or null. */
+    fun lastCharged(readings: List<BatteryReading>): Instant? {
+        val latest = charging(readings).lastIndexOf(true)
+        return readings.getOrNull(latest)?.time
+    }
+
+    /** Splits readings into stretches without charging, oldest first. */
     fun discharges(readings: List<BatteryReading>): List<List<BatteryReading>> {
         val stretches = mutableListOf<List<BatteryReading>>()
         var current = mutableListOf<BatteryReading>()
-        for (reading in readings) {
-            val lowest = current.minOfOrNull { it.percent }
-            val rose = lowest != null && reading.percent >= lowest + CHARGING_RISE
-            if (reading.charging || rose) {
+        for ((reading, charging) in readings.zip(charging(readings))) {
+            if (charging) {
                 if (current.isNotEmpty()) stretches += current
                 current = mutableListOf()
             }
@@ -69,10 +87,10 @@ object BatteryAnalysis {
         val used = mutableMapOf<LocalDate, Int>()
         val charged = mutableSetOf<LocalDate>()
         var lowest = readings.firstOrNull()?.percent ?: 0  // since it was last charged
-        for (reading in readings) {
+        for ((reading, charging) in readings.zip(charging(readings))) {
             val date = reading.time.atZone(zone).toLocalDate()
             used[date] = used.getOrDefault(date, 0) + maxOf(lowest - reading.percent, 0)
-            if (reading.charging || reading.percent >= lowest + CHARGING_RISE) {
+            if (charging) {
                 charged += date
                 lowest = reading.percent
             }

@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import io.github.pegacha.retrowatch.battery.BatteryAnalysis
 import io.github.pegacha.retrowatch.battery.BatteryForecast
 import io.github.pegacha.retrowatch.battery.BatteryReading
 import kotlin.math.abs
@@ -150,10 +151,11 @@ private fun DrawScope.drawLevel(readings: List<BatteryReading>, plot: PlotArea, 
     drawPath(path, color, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
 }
 
-/** Shades from each charging (or rising) reading's predecessor to it. */
+/** Shades from the reading before each charging one to it. */
 private fun DrawScope.drawCharging(readings: List<BatteryReading>, plot: PlotArea, color: Color) {
-    readings.zipWithNext { before, after ->
-        if (after.charging || after.percent > before.percent) {
+    val charging = BatteryAnalysis.charging(readings)
+    readings.zipWithNext().forEachIndexed { index, (before, after) ->
+        if (charging[index + 1]) {
             val left = plot.x(before.time)
             drawRect(color, topLeft = Offset(left, plot.top), size = Size(plot.x(after.time) - left, plot.bottom - plot.top))
         }

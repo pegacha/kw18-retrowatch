@@ -36,8 +36,10 @@ fun PhoneTab(viewModel: MainViewModel, modifier: Modifier, onChooseNotificationA
     TabContent(modifier) {
         NotificationsSection(permissions.notificationAccess, options, viewModel::setPhoneOptions, onChooseNotificationApps)
         CallsSection(options, permissions.rejectCalls, viewModel::setPhoneOptions, onPermissionsChanged = viewModel::onResume)
-        SwitchRow("Notify me when the watch battery is low", options.lowBatteryAlert) {
-            viewModel.setPhoneOptions(options.copy(lowBatteryAlert = it))
+        Section(title = "Battery", icon = R.drawable.ic_battery) {
+            SwitchRow("Notify me when the watch battery is low", options.lowBatteryAlert) {
+                viewModel.setPhoneOptions(options.copy(lowBatteryAlert = it))
+            }
         }
         HealthConnectSection(healthConnect, onPermissionsChanged = viewModel::onResume)
         ExportSection(viewModel::exportHistory)

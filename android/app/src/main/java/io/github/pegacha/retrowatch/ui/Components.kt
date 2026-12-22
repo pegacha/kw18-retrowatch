@@ -60,9 +60,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import io.github.pegacha.retrowatch.ui.theme.LocalHighlightGradient
 import io.github.pegacha.retrowatch.ui.theme.LocalOutlines
@@ -260,9 +262,16 @@ fun RowScope.FloatingBarItem(selected: Boolean, label: String, @DrawableRes icon
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(24.dp), tint = tint)
-        Text(label, style = MaterialTheme.typography.labelMedium, color = tint)
+        // The labels share the bar's width: at Android's largest text sizes they wouldn't fit.
+        val density = LocalDensity.current
+        val fontScale = density.fontScale.coerceAtMost(MAX_BAR_FONT_SCALE)
+        CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
+            Text(label, style = MaterialTheme.typography.labelMedium, color = tint, maxLines = 1)
+        }
     }
 }
+
+private const val MAX_BAR_FONT_SCALE = 1.4f
 
 /** Clickable, and shrinks a little while pressed. */
 fun Modifier.pressableClick(onClick: () -> Unit): Modifier = composed {
@@ -282,7 +291,12 @@ fun Modifier.pressableClick(onClick: () -> Unit): Modifier = composed {
 fun InfoRow(label: String, value: String) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+        Text(
+            value,
+            modifier = Modifier.padding(start = 12.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+        )
     }
 }
 
