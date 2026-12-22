@@ -70,10 +70,13 @@ static void test_kept_and_replaced(void)
 	const u8 screens_ask[4] = {0x7E, 0, 0, 0};
 	settings_remember(screens_set, sizeof screens_set);
 	settings_remember(screens_ask, sizeof screens_ask);
+	const u8 message_style[3] = {0x7E, 2, 1};
+	settings_remember(message_style, sizeof message_style);
 
 	restart_and_replay();
-	check(replayed_count == 4, "four settings are kept");
+	check(replayed_count == 5, "five settings are kept");
 	check(replayed_has(screens_set, sizeof screens_set), "the screens chosen are kept");
+	check(replayed_has(message_style, sizeof message_style), "and beside them how a message shows");
 	check(!replayed_has(screens_ask, sizeof screens_ask), "asking for the screens isn't a setting");
 	check(replayed_has(alarm0, sizeof alarm0) && replayed_has(alarm1, sizeof alarm1), "each alarm slot is kept");
 	check(replayed_has(screen20, sizeof screen20) && !replayed_has(screen10, sizeof screen10),
@@ -157,6 +160,7 @@ static int every_setting(u8 packets[32][20])
 		{0x31, 1, 1, 137, 1, 138, 1, 139, 1, 140, 1, 141, 1},
 		{0x70, 4, 0, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 3, 1, 1, 1},
 		{0x7E, 1, 0xFF, 3},
+		{0x7E, 2, 2},
 	};
 	for (unsigned i = 0; i < sizeof kOthers / sizeof kOthers[0]; ++i) {
 		memcpy(packets[count++], kOthers[i], 20);
@@ -176,7 +180,7 @@ static void test_every_kind_fits(void)
 	const u8 second_name[20] = {0x2C, 0x1D, 1, 'X'};
 	settings_remember(second_name, 20);
 	restart_and_replay();
-	check(replayed_count == 24 && count == 24, "all 24 kinds are kept at once");
+	check(replayed_count == 25 && count == 25, "all 25 kinds are kept at once");
 	for (int i = 0; i < count; ++i) {
 		check(replayed_has(packets[i], 20), "each as it was sent");
 	}
@@ -208,7 +212,7 @@ static void test_power_cuts(void)
 			settings_remember(new_time, 20);
 			flash_sim_power_on();
 			restart_and_replay();
-			int ok = replayed_count == 24 && (replayed_has(old_time, 20) || replayed_has(new_time, 20));
+			int ok = replayed_count == 25 && (replayed_has(old_time, 20) || replayed_has(new_time, 20));
 			for (int i = 0; i < count; ++i) {
 				ok = ok && (packets[i][0] == 0x2A || replayed_has(packets[i], 20));
 			}

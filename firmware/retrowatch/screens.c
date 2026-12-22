@@ -49,6 +49,9 @@
 #define MESSAGE_ROWS    3
 #define MESSAGE_TOP     26
 #define MESSAGE_LINE    17
+#define MESSAGE_ELLIPSIS "..."
+#define SCROLL_START_US 3000000   // the first lines of a scrolling message
+#define SCROLL_LINE_US  1500000   // each line after them
 
 // The info screen: 8 lines in the small font.
 #define INFO_LINES      8
@@ -142,6 +145,10 @@ static int find_wanted;
 static int find_changed;
 static int twelve_hour;
 static int message_page;
+static u8 message_style = MESSAGE_APP_ONLY;
+static int message_line;      // the first line shown of a scrolling message
+static u32 message_line_since;
+static int call_line;         // the last line says what a hold does to a call
 static int reading;           // the message reader is open
 static int reading_index;     // which message, back from the newest
 static s8 menu_choice = MENU_CLOSED;
@@ -159,7 +166,7 @@ static u16 screens_shown = SCREENS_ALL;  // one bit per screen; the face always
 static int call_came;          // a call came in: a hold rejects it for a while
 static u32 call_came_at;
 static u32 message_came_at;
-static int background_changed;
+static int redraw_wanted;      // the face's colours or a message's style changed
 static u8 new_face_wanted;     // the app sent a face: it's drawn as soon as it can be
 static u8 screen_changes;      // counted, so a press meant for another screen can be told
 static u8 changes_at_press;
@@ -328,7 +335,7 @@ static int next_line(int start, char *line, int columns)
 	return start + length;
 }
 
-static int count_pages(void)
+static int count_lines(void)
 {
 	char line[MESSAGE_COLUMNS + 1];
 	int lines = 0;
@@ -340,7 +347,47 @@ static int count_pages(void)
 		}
 		++lines;
 	}
+	return lines;
+}
+
+static int count_pages(void)
+{
+	int lines = count_lines();
 	return lines == 0 ? 1 : (lines + MESSAGE_ROWS - 1) / MESSAGE_ROWS;
+}
+
+// Ends `line` with "..." if more text follows it, from character `next`.
+static void mark_cut(char *line, int next)
+{
+	while (messages_char(next) == ' ') {
+		++next;
+	}
+	if (!messages_char(next)) {
+		return;
+	}
+	int length = 0;
+	while (line[length] && length < MESSAGE_COLUMNS - (int)sizeof MESSAGE_ELLIPSIS + 1) {
+		++length;
+	}
+	add_text(line + length, MESSAGE_ELLIPSIS);
+}
+
+// `rows` lines of the message messages_get returned last, from line `first`,
+// in fields 2 on.
+static __attribute__((noinline)) void draw_message_text(int first, int rows, int cut)
+{
+	int next = 0;
+	char line[MESSAGE_COLUMNS + 1];
+	for (int i = 0; i < first; ++i) {
+		next = next_line(next, line, MESSAGE_COLUMNS);
+	}
+	for (int row = 0; row < rows; ++row) {
+		next = next_line(next, line, MESSAGE_COLUMNS);
+		if (cut && row == rows - 1) {
+			mark_cut(line, next);
+		}
+		draw_field(2 + row, 4, MESSAGE_TOP + row * MESSAGE_LINE, line, TEXT, 2);
+	}
 }
 
 // "HH:MM", in the hour format the app set.
@@ -357,9 +404,28 @@ static char *add_clock_time(char *out, u32 local_seconds)
 	return add_two_digits(out, time.minute);
 }
 
+// The newest message with its text.
+static __attribute__((noinline)) void draw_newest_message(const message_t *message)
+{
+	char time[MAX_FIELD_TEXT + 1] = "";
+	if (message->time) {
+		add_clock_time(time, message->time);
+	}
+	draw_field(0, 4, 4, messages_type_name(message->type), ACCENT, 2);
+	draw_field(1, LCD_WIDTH - 5 * LCD_CHAR_WIDTH - 4, 8, time, DIM, 1);
+	draw_message_text(message_line, MESSAGE_ROWS - call_line, message_style == MESSAGE_CUT);
+	if (call_line) {
+		draw_field(5, 4, 66, on_a_call() ? "HOLD: REJECT CALL" : "HOLD: READ", DIM, 1);
+	}
+}
+
 // The messages screen: how many, and the newest; a hold opens the reader.
 static __attribute__((noinline)) void draw_message_list(void)
 {
+	if (message_style != MESSAGE_APP_ONLY && messages_get(0)) {
+		draw_newest_message(messages_get(0));
+		return;
+	}
 	char text[MAX_FIELD_TEXT + 1];
 	draw_field(0, 4, 4, "MESSAGES", ACCENT, 2);
 	const message_t *message = messages_get(0);
@@ -401,15 +467,7 @@ static __attribute__((noinline)) void draw_message(void)
 	draw_field(0, 4, 4, messages_type_name(message->type), ACCENT, 2);
 	draw_field(1, LCD_WIDTH - 5 * LCD_CHAR_WIDTH - 4, 8, page_text, DIM, 1);
 
-	int start = 0;
-	char line[MESSAGE_COLUMNS + 1];
-	for (int i = 0; i < message_page * MESSAGE_ROWS; ++i) {
-		start = next_line(start, line, MESSAGE_COLUMNS);
-	}
-	for (int row = 0; row < MESSAGE_ROWS; ++row) {
-		start = next_line(start, line, MESSAGE_COLUMNS);
-		draw_field(2 + row, 4, MESSAGE_TOP + row * MESSAGE_LINE, line, TEXT, 2);
-	}
+	draw_message_text(message_page * MESSAGE_ROWS, MESSAGE_ROWS, 0);
 }
 
 static void draw_info_line(int row, const char *text)
@@ -862,6 +920,8 @@ static int poll_update_mode(void)
 static void light_up(void)
 {
 	if (!lit) {
+		message_line = 0;  // a scrolling message starts over
+		message_line_since = clock_time();
 		draw_current(0);  // catch up before it shows
 	}
 	lit = 1;
@@ -874,6 +934,9 @@ static void show(enum screen screen)
 	++screen_changes;
 	overlay_shown = 0;
 	current = screen;
+	message_line = 0;
+	message_line_since = clock_time();
+	call_line = on_a_call();
 	clear_screen();
 	draw_current(1);
 	light_up();
@@ -1009,12 +1072,22 @@ static int on_a_call(void)
 	       && wall_clock_uptime() - call_came_at < CALL_REJECT_S;
 }
 
-// Dark, the message screen gives way to the face once its message isn't
-// news: a press then shows the time.
-static void leave_old_message(void)
+// Whether the current screen is still wanted once dark: a message that has
+// just come or a call, the stopwatch running, the phone being rung.
+static int still_in_use(void)
 {
-	if (current != SCREEN_MESSAGE || lit || finding || ringing || overlay_shown || on_a_call()
-	    || wall_clock_uptime() - message_came_at < MESSAGE_SHOWN_S) {
+	switch (current) {
+	case SCREEN_MESSAGE:    return on_a_call() || wall_clock_uptime() - message_came_at < MESSAGE_SHOWN_S;
+	case SCREEN_STOPWATCH:  return stopwatch_state() == STOPWATCH_RUNNING;
+	case SCREEN_FIND_PHONE: return phone_ringing;
+	default:                return 0;
+	}
+}
+
+// Dark, any other screen gives way to the face: a press then shows the time.
+static void go_back_to_the_face(void)
+{
+	if (current == SCREEN_CLOCK || lit || finding || ringing || overlay_shown || camera_open || still_in_use()) {
 		return;
 	}
 	++screen_changes;
@@ -1034,6 +1107,23 @@ static void wake_by_raise(void)
 		light_up();
 	} else {
 		show(SCREEN_CLOCK);
+	}
+}
+
+// Moves a scrolling message on by a line when it's time, and keeps the
+// screen lit until its end shows.
+static void scroll_message(void)
+{
+	if (message_style != MESSAGE_SCROLL || current != SCREEN_MESSAGE || reading || camera_open) {
+		return;
+	}
+	if (!messages_get(0) || message_line + MESSAGE_ROWS - call_line >= count_lines()) {
+		return;
+	}
+	lit_since = clock_time();
+	if (clock_time_exceed(message_line_since, message_line == 0 ? SCROLL_START_US : SCROLL_LINE_US)) {
+		++message_line;
+		message_line_since = clock_time();
 	}
 }
 
@@ -1378,9 +1468,10 @@ void screens_poll(void)
 	if (find_changed) {
 		update_find();
 	}
-	if (background_changed) {
-		background_changed = 0;
-		if (current == SCREEN_CLOCK && !finding && !ringing && !overlay_shown) {
+	if (redraw_wanted) {
+		redraw_wanted = 0;
+		int shows_it = current == SCREEN_CLOCK || (current == SCREEN_MESSAGE && !reading);
+		if (shows_it && !finding && !ringing && !overlay_shown && !camera_open) {
 			clear_screen();
 			draw_current(1);
 		}
@@ -1466,9 +1557,10 @@ void screens_poll(void)
 			draw_current(1);
 		}
 	}
-	leave_old_message();
+	go_back_to_the_face();
 	if (lit && !finding && !ringing && !overlay_shown && clock_time_exceed(last_draw, DRAW_EVERY_US)) {
 		last_draw = clock_time();
+		scroll_message();
 		draw_current(0);
 	}
 }
@@ -1556,6 +1648,23 @@ u16 screens_shown_mask(void)
 	return screens_shown;
 }
 
+// Called from the command handler: a message on screen is drawn afresh by
+// the main loop.
+void screens_set_message_style(int style)
+{
+	if (style >= MESSAGE_STYLES || style == message_style) {
+		return;
+	}
+	message_style = style;
+	message_line = 0;
+	redraw_wanted = 1;
+}
+
+int screens_message_style(void)
+{
+	return message_style;
+}
+
 void screens_camera(int open)
 {
 	camera_wanted = open;
@@ -1581,7 +1690,7 @@ void screens_show_new_face(void)
 void screens_use_builtin_face(void)
 {
 	face_load(face_builtin, 0, face_builtin_size);
-	background_changed = 1;
+	redraw_wanted = 1;
 }
 
 // The app's colours are for the built-in face: a face it sent has its own.
@@ -1592,6 +1701,6 @@ void screens_set_face_colour(int index, u32 rgb)
 	}
 	face_set_colour(index, rgb);
 	if (index == 0) {
-		background_changed = 1;
+		redraw_wanted = 1;
 	}
 }

@@ -6,11 +6,12 @@
 //   activity  today's steps, distance, kcal and the step goal (profile.h);
 //   sleep     last night: total, deep, light (history.h);
 //   heart     the last heart rate; a hold measures it (heart.h);
-//   message   how many messages are kept and the newest; a hold opens the
+//   message   how many messages are kept and which app the newest is from, or
+//             its text (enum message_style); a hold opens the
 //             reader (a press turns the page, then goes to the next older
 //             message; a hold closes it). On a call, a hold rejects it.
-//             It comes up by itself with each message; once dark, and 15 s
-//             after the message, the face takes its place;
+//             It comes up by itself with each message, and stays on the
+//             button for 15 s after it;
 //   music     the phone's music: a hold plays or pauses, and opens a menu
 //             for the next and previous track (a press moves, a hold does it);
 //   find      find the phone: a hold rings it, a hold again stops it;
@@ -20,6 +21,10 @@
 //             charger switches it on again;
 //   info      version, restore state, update gate, link, inputs, battery
 //             and the step sensor.
+//
+// Once dark, every screen gives way to the face, so a press shows the time;
+// only a message that has just come, a running stopwatch and a phone being
+// rung stay.
 //
 // Any input lights the screen for 10 s, or as the app sets it; being put on the charger first shows
 // a lightning bolt over the whole screen for 3 s. Battery low is said once
@@ -68,6 +73,17 @@ void screens_camera(int open);
 // a message still shows itself when it comes, whatever the bits say.
 void screens_set_shown(u16 mask);
 u16 screens_shown_mask(void);
+
+// What the message screen shows of the newest message (our opcode 0x7E).
+enum message_style {
+	MESSAGE_APP_ONLY,  // which app sent it; the text only after a hold
+	MESSAGE_CUT,       // as much text as fits, then "..."
+	MESSAGE_SCROLL,    // the text a line at a time, lit until its end
+	MESSAGE_STYLES,
+};
+
+void screens_set_message_style(int style);
+int screens_message_style(void);
 
 // Runs the display's whole set-up again, then redraws: a test for a blank
 // screen (command 71 01).

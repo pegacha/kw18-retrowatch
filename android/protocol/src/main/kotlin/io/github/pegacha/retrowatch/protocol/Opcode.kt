@@ -79,6 +79,18 @@ enum class NotificationType(val code: Int) {
     OTHER(100),
 }
 
+/** What RetroWatch shows when a message comes, in the order of their codes in 7E 02. */
+enum class MessageStyle {
+    /** Which app sent it; the text after holding the button. */
+    APP_ONLY,
+
+    /** As much of the text as fits, then "...". */
+    CUT,
+
+    /** The whole text, a line at a time. */
+    SCROLL,
+}
+
 /** RetroWatch's screens, in the order its button steps through them (the bit each has in 7E). */
 enum class WatchScreen(val label: String) {
     FACE("Face"),

@@ -8,6 +8,7 @@ import io.github.pegacha.retrowatch.protocol.FaceDesign
 import io.github.pegacha.retrowatch.protocol.FaceFont
 import io.github.pegacha.retrowatch.protocol.FaceInfo
 import io.github.pegacha.retrowatch.protocol.FaceTemplate
+import io.github.pegacha.retrowatch.protocol.MessageStyle
 import io.github.pegacha.retrowatch.protocol.SedentaryReminder
 import io.github.pegacha.retrowatch.protocol.TextEffect
 import io.github.pegacha.retrowatch.protocol.TimeWindow
@@ -65,6 +66,7 @@ class WatchSettingsStore(context: Context) {
         put("faceColour", settings.faceColour)
         put("faceBackground", settings.faceBackground)
         put("screens", JSONArray(settings.screens.map { it.name }))
+        put("messageStyle", settings.messageStyle.name)
         put("originalFace", settings.originalFace)
         put("faceDesign", settings.faceDesign.toJson())
         put("alarmsSetAt", settings.alarmsSetAt.toString())
@@ -108,6 +110,7 @@ class WatchSettingsStore(context: Context) {
             screens = json.optJSONArray("screens")
                 ?.let { array -> (0 until array.length()).mapNotNull { i -> WatchScreen.entries.firstOrNull { it.name == array.getString(i) } } }
                 ?.toSet() ?: defaults.screens,
+            messageStyle = MessageStyle.entries.firstOrNull { it.name == json.optString("messageStyle") } ?: defaults.messageStyle,
             originalFace = json.optBoolean("originalFace", defaults.originalFace),
             faceDesign = json.optJSONObject("faceDesign")?.toFaceDesign() ?: defaults.faceDesign,
             screenOnSeconds = json.optInt("screenOnSeconds", defaults.screenOnSeconds),

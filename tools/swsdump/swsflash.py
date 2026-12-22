@@ -1,8 +1,8 @@
 """Put RetroWatch on a KW18 over SWS, through an M5StickS3 running swsdump_sticks3.
 
 Usage:
-    python swsflash.py COM5 ORIGINAL_DUMP --image kw18-retrowatch-33.bin --catalog catalog.txt
-    python swsflash.py --plan ORIGINAL_DUMP --image kw18-retrowatch-33.bin --catalog catalog.txt target.bin
+    python swsflash.py COM5 ORIGINAL_DUMP --image kw18-retrowatch-34.bin --catalog catalog.txt
+    python swsflash.py --plan ORIGINAL_DUMP --image kw18-retrowatch-34.bin --catalog catalog.txt target.bin
 
 It writes the flash the watch would have if the stock firmware had just
 installed RetroWatch through its own update: the original flash from

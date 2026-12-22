@@ -30,6 +30,13 @@ class WatchCommandsTest {
     }
 
     @Test
+    fun messageStylesGoByTheirCodes() {
+        assertEquals("7E 02 00" + " 00".repeat(17), WatchCommands.messageStyle(MessageStyle.APP_ONLY).toHex())
+        assertEquals("7E 02 01" + " 00".repeat(17), WatchCommands.messageStyle(MessageStyle.CUT).toHex())
+        assertEquals("7E 02 02" + " 00".repeat(17), WatchCommands.messageStyle(MessageStyle.SCROLL).toHex())
+    }
+
+    @Test
     fun restartClearDataAndCamera() {
         assertEquals("0E 01" + " 00".repeat(18), WatchCommands.restart().toHex())
         assertEquals("0E 02" + " 00".repeat(18), WatchCommands.clearData().toHex())

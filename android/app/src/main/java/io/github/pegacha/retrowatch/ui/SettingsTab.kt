@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -25,11 +26,13 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -52,6 +56,7 @@ import io.github.pegacha.retrowatch.R
 import io.github.pegacha.retrowatch.ble.ConnectionState
 import io.github.pegacha.retrowatch.protocol.Alarm
 import io.github.pegacha.retrowatch.protocol.DailyReminders
+import io.github.pegacha.retrowatch.protocol.MessageStyle
 import io.github.pegacha.retrowatch.protocol.TimeWindow
 import io.github.pegacha.retrowatch.protocol.WatchCommands
 import io.github.pegacha.retrowatch.protocol.WatchLanguage
@@ -70,6 +75,7 @@ import kotlin.math.roundToInt
 private enum class SettingsPage(val title: String, @DrawableRes val icon: Int, val summary: String) {
     WATCH_FACE("Watch face", R.drawable.ic_tab_watch, "The original face, or one of the templates"),
     SCREENS("Watch screens", R.drawable.ic_display, "Which screens the button steps through"),
+    MESSAGES("Messages", R.drawable.ic_notifications, "The text or only the app when one comes"),
     DISPLAY("Time and display", R.drawable.ic_display, "Clock format, screen time, raise to wake"),
     ALARMS("Alarms", R.drawable.ic_alarms, "The watch's alarms, and Sleep as Android's"),
     REMINDERS("Reminders", R.drawable.ic_reminders, "Move, drink water, take a breath"),
@@ -133,6 +139,7 @@ fun SettingsTab(viewModel: MainViewModel, modifier: Modifier, onOpenAppearance: 
                             onPutOnWatch = viewModel::putFaceOnWatch,
                         )
                         SettingsPage.SCREENS -> ScreensPage(draft, onChange)
+                        SettingsPage.MESSAGES -> MessagesPage(draft, onChange)
                         SettingsPage.DISPLAY -> DisplayPage(draft, status.hasRetroWatch, onChange)
                         SettingsPage.ALARMS -> AlarmsPage(draft, onChange)
                         SettingsPage.REMINDERS -> RemindersPage(draft, onChange)
@@ -160,6 +167,7 @@ private fun SettingsList(
         if (hasRetroWatch) {
             PageRow(SettingsPage.WATCH_FACE, onOpen)
             PageRow(SettingsPage.SCREENS, onOpen)
+            PageRow(SettingsPage.MESSAGES, onOpen)
         }
         WATCH_PAGES.forEach { PageRow(it, onOpen) }
     }
@@ -236,6 +244,49 @@ private fun ScreensPage(settings: WatchSettings, onChange: (WatchSettings) -> Un
             }
         }
         Text("Needs RetroWatch 32 or later on the watch.", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/** What the watch shows when a message comes. */
+@Composable
+private fun MessagesPage(settings: WatchSettings, onChange: (WatchSettings) -> Unit) {
+    Section(title = "When a message comes", icon = R.drawable.ic_notifications) {
+        for (style in MessageStyle.entries) {
+            ChoiceRow(messageStyleName(style), messageStyleSummary(style), selected = style == settings.messageStyle) {
+                onChange(settings.copy(messageStyle = style))
+            }
+        }
+        Text("Holding the watch's button opens the whole message.", style = MaterialTheme.typography.bodyMedium)
+        Text("Showing the text needs RetroWatch 34 or later on the watch.", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+private fun messageStyleName(style: MessageStyle): String = when (style) {
+    MessageStyle.APP_ONLY -> "Only the app's name"
+    MessageStyle.CUT -> "The text, cut short"
+    MessageStyle.SCROLL -> "The text, scrolling"
+}
+
+private fun messageStyleSummary(style: MessageStyle): String = when (style) {
+    MessageStyle.APP_ONLY -> "Nobody else can read it over your shoulder"
+    MessageStyle.CUT -> "The first three lines, then \"...\""
+    MessageStyle.SCROLL -> "Line by line, lit until the end"
+}
+
+/** One of several choices, of which one is picked. */
+@Composable
+private fun ChoiceRow(label: String, summary: String, selected: Boolean, onPick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onPick),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = null, modifier = Modifier.minimumInteractiveComponentSize())
+        Column(Modifier.weight(1f)) {
+            Text(label)
+            Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 

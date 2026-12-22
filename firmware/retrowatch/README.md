@@ -133,7 +133,16 @@ was kept before it, 28 ran on trial; 11,
     needs one that is already blank;
   - a new face is tried once before it counts: one the watch doesn't get
     through is skipped after the restart;
-  - no sleep is recorded on the charger or switched off.
+  - no sleep is recorded on the charger or switched off;
+- from 34:
+  - **what a message shows** when it comes is the app's choice (`7E 02`):
+    which app sent it, as before; its first three lines, ending in "..." if
+    there is more; or the whole text, scrolling a line every 1.5 s with the
+    screen lit until its end. A hold opens the reader in all three, or
+    rejects a call;
+  - once dark, **every screen goes back to the face**, so a press always
+    shows the time first. A message for its 15 s, a call, a running stopwatch
+    and a phone being rung stay.
 
 From 30 a restart keeps the settings, the weather, the messages and the
 history (above); the clock and the slot under way are lost until the app
@@ -191,7 +200,7 @@ GPIO wake bits are set. The info screen shows `SLEEP ON` or `SLEEP OFF`.
 
 | Input | What |
 |---|---|
-| Button press | next screen: face, activity, sleep, heart rate, messages, music, find phone, stopwatch, power, info. In the message reader, the next page; in the power menu, the next choice; on the camera screen, a photo |
+| Button press | on a dark watch, lights the face; then the next screen: face, activity, sleep, heart rate, messages, music, find phone, stopwatch, power, info. In the message reader, the next page; in the power menu, the next choice; on the camera screen, a photo |
 | Button held 3 s | the screen's action (`screens.h`): read the messages, play or pause, ring the phone, start/stop/reset the stopwatch, open the power menu, measure the heart rate; in the reader or a menu, leave it or do it. Switched off, it switches the watch on |
 | Button held 10 s | go back to the previous firmware, or restart if there's nothing to go back to |
 | Touch | as a 3 s hold (the KW18's touch key reads nothing, though: see the notes) |
@@ -486,7 +495,7 @@ RetroWatch's own:
 | `7B` | the face is all there: check it and draw it | `7B 00`; or 5 for missing bytes, 6 + the face's error (`face.h`) for a face that doesn't check out |
 | `7C` | which face is drawn | `7C 01` for one the app sent, `7C 00` for the built-in one |
 | `7D` | back to the built-in face; the stored ones are marked unusable | `7D error`: 0, or 3 if the flash didn't take it |
-| `7E` | the screens a press steps through (from 32): `7E 01 mask(2)`, bit n for screen n from the face (0) to info (9): activity 1, sleep 2, heart rate 3, messages 4, music 5, find phone 6, stopwatch 7, power 8. The face is always on; kept with the settings. `7E 00` asks | `7E mask(2)` |
+| `7E` | the screens a press steps through (from 32): `7E 01 mask(2)`, bit n for screen n from the face (0) to info (9): activity 1, sleep 2, heart rate 3, messages 4, music 5, find phone 6, stopwatch 7, power 8. The face is always on. From 34, `7E 02 style`: what a message shows, 0 the app, 1 its text cut short, 2 its text scrolling. Both kept with the settings. `7E 00` asks | `7E mask(2) style` |
 
 ## Building
 

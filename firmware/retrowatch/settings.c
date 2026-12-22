@@ -54,6 +54,9 @@ static int setting_key(const u8 *packet, int length)
 	case 0x70:  // the face's colours (ours)
 		return packet[0] << 8;
 	case 0x7E:  // the screens a press steps through (ours): 7E 01 mask sets, 7E 00 asks
+		if (length >= 3 && packet[1] == 2) {  // 7E 02 style: how a message shows
+			return 0x7E02;
+		}
 		return length >= 4 && packet[1] == 1 ? 0x7E00 : -1;
 	case 0x27:  // drink-water reminders: 27 00; 27 01 asks for records instead
 		return length > 2 && packet[1] == 0 ? 0x2700 : -1;

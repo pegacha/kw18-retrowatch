@@ -50,6 +50,9 @@ object WatchCommands {
         return packet(Opcode.SCREENS, 1, mask, mask shr 8)
     }
 
+    /** RetroWatch 34 and later: what a message shows when it comes. Earlier ones ignore it. */
+    fun messageStyle(style: MessageStyle): ByteArray = packet(Opcode.SCREENS, 2, style.ordinal)
+
     /** Opens or closes the watch's camera screen; a press there asks the app for a photo. */
     fun cameraMode(open: Boolean): ByteArray = packet(Opcode.CAMERA_MODE, open.toBit())
 

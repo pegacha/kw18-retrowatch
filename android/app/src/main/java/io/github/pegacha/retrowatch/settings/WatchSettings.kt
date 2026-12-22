@@ -4,6 +4,7 @@ import io.github.pegacha.retrowatch.protocol.Alarm
 import io.github.pegacha.retrowatch.protocol.DailyReminders
 import io.github.pegacha.retrowatch.protocol.FaceCommands
 import io.github.pegacha.retrowatch.protocol.FaceDesign
+import io.github.pegacha.retrowatch.protocol.MessageStyle
 import io.github.pegacha.retrowatch.protocol.SedentaryReminder
 import io.github.pegacha.retrowatch.protocol.TimeWindow
 import io.github.pegacha.retrowatch.protocol.UserProfile
@@ -62,6 +63,8 @@ data class WatchSettings(
     val faceBackground: Int = FaceCommands.DEFAULT_BACKGROUND,
     /** RetroWatch 32 and later: the screens the button steps through; the face is always one. */
     val screens: Set<WatchScreen> = WatchScreen.entries.toSet() - WatchScreen.INFO,
+    /** RetroWatch 34 and later: what a message shows when it comes. */
+    val messageStyle: MessageStyle = MessageStyle.APP_ONLY,
     /** The watch's built-in face (the stock look, in [faceColour] and [faceBackground]), or [faceDesign]. */
     val originalFace: Boolean = true,
     /** RetroWatch 31 and later: the face made from a template; sent only when asked. */
@@ -128,6 +131,7 @@ data class WatchSettings(
         ownAlarms.forEach { addAll(WatchCommands.alarm(it)) }
         if (retroWatch) {
             add(WatchCommands.screens(screens))
+            add(WatchCommands.messageStyle(messageStyle))
             add(FaceCommands.setColours(mapOf(FaceCommands.BACKGROUND to faceBackground, FaceCommands.MAIN_COLOUR to faceColour)))
         }
     }

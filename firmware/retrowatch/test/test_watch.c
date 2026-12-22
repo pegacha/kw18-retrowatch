@@ -455,6 +455,35 @@ static void test_steps_through_the_screens(void)
 	check(!backlight, "the screen goes dark by itself");
 }
 
+static void test_back_to_the_face(void)
+{
+	static const char *const kTitles[] = {"STEPS", "SLEEP", "HEART RATE", "MESSAGES", "MUSIC", "FIND PHONE",
+	                                      "STOPWATCH", "POWER", "RETROWATCH VERSION"};
+	start();
+	for (unsigned i = 0; i < sizeof kTitles / sizeof kTitles[0]; ++i) {
+		check(go_to(kTitles[i]), kTitles[i]);
+		run(12);
+		press();
+		check(backlight && !on_screen(kTitles[i]), "gone dark, a press shows the face");
+		press();
+		check(on_screen("STEPS"), "and the next one the first screen");
+	}
+	check(go_to("STOPWATCH"), "the stopwatch");
+	hold();
+	run(12);
+	press();
+	check(backlight && on_screen("STOPWATCH"), "running, it stays");
+	hold();
+	run(12);
+	press();
+	check(!on_screen("STOPWATCH"), "stopped, it doesn't");
+	check(go_to("FIND PHONE"), "the find screen");
+	hold();
+	run(12);
+	press();
+	check(on_screen("HOLD: STOP"), "a ringing phone can still be stopped");
+}
+
 static void test_switching_off(void)
 {
 	start();
@@ -536,8 +565,7 @@ static void test_music(void)
 	hold();
 	check(was_sent(0x33, 2), "or goes back one");
 	run(15);
-	press();
-	check(on_screen("HOLD: PLAY"), "the menu closes with the light");
+	check(go_to("MUSIC") && on_screen("HOLD: PLAY"), "the menu closes with the light");
 
 	check(go_to("FIND PHONE"), "the find screen");
 	check(on_screen("HOLD: RING"), "it says what a hold does");
@@ -574,6 +602,70 @@ static void test_messages(void)
 	check(on_screen("KAKAOTALK") && on_screen("12:00"), "however long the name");
 	hold();
 	check(on_screen("HI"), "a hold opens it");
+}
+
+// A message of the app's, 17 characters a packet.
+static void notify_text(int type, const char *text)
+{
+	int packets = (strlen(text) + 16) / 17;
+	char hex[80];
+	sprintf(hex, "12 %x 01 00 %x", 3 + packets, type);
+	send(hex);
+	for (int i = 0; i < packets; ++i) {
+		int used = sprintf(hex, "12 %x %x", 3 + packets, 4 + i);
+		for (int j = i * 17; j < (i + 1) * 17 && text[j]; ++j) {
+			used += sprintf(hex + used, " %x", (u8)text[j]);
+		}
+		send(hex);
+	}
+}
+
+static void test_message_styles(void)
+{
+	static const char kLong[] = "Anna: the train is late again so start dinner without me please";
+	start();
+	notify_text(8, kLong);
+	check(on_screen("WHATSAPP") && on_screen("HOLD: READ") && !on_screen("Anna"), "at first only the app shows");
+	send("7E 02 01");
+	check(was_sent(0x7E, 0xFF) && on_screen("WHATSAPP") && on_screen("Anna: the") && on_screen("again so..."),
+	      "cut short: the first lines, then dots");
+	check(!on_screen("HOLD: READ"), "and nothing of the other look");
+	run(12);
+	check(!backlight, "it goes dark as always");
+	notify_text(8, "Ben: ok");
+	check(on_screen("Ben: ok") && !on_screen("..."), "a short one has no dots");
+	hold();
+	check(on_screen("1/1"), "a hold still opens the reader");
+	hold();
+
+	send("7E 02 02");
+	send("2A 01 05");
+	notify_text(8, kLong);
+	check(on_screen("Anna: the") && !on_screen("please"), "scrolling: it starts at the beginning");
+	run(9);
+	check(!on_screen("Anna: the") && on_screen("please"), "and gets to the end");
+	check(backlight, "the light waits for that");
+	run(3);
+	check(!backlight, "and goes out after it");
+	press();
+	check(on_screen("Anna: the"), "a press soon after starts it over");
+
+	notify_text(1, "Mum, calling from her new number");
+	check(on_screen("CALL") && on_screen("Mum, calling") && on_screen("HOLD: REJECT CALL"),
+	      "a call shows who, and how to reject it");
+	run(5);
+	check(on_screen("HOLD: REJECT CALL") && on_screen("number"), "also while it scrolls");
+	notify_text(8, "Ben: ok");
+	check(on_screen("Ben: ok") && on_screen("HOLD: REJECT CALL"), "a message during it still says so");
+	run(60);
+	notify_text(8, "Ben: ok");
+	check(on_screen("Ben: ok") && !on_screen("HOLD"), "and none after it");
+
+	send("7E 02 00");
+	notify_text(8, kLong);
+	check(on_screen("HOLD: READ") && !on_screen("Anna"), "and back to only the app");
+	send("7E 02 09");
+	check(on_screen("HOLD: READ"), "a style it doesn't know changes nothing");
 }
 
 static void test_old_messages(void)
@@ -846,12 +938,14 @@ int main(void)
 		void (*run)(void);
 	} kTests[] = {
 		{"the screens", test_steps_through_the_screens},
+		{"back to the face", test_back_to_the_face},
 		{"switching off", test_switching_off},
 		{"find the watch", test_find_the_watch},
 		{"holds", test_holds},
 		{"music and find phone", test_music},
 		{"camera", test_camera},
 		{"messages", test_messages},
+		{"message styles", test_message_styles},
 		{"old messages", test_old_messages},
 		{"raise to wake", test_raise},
 		{"alarms", test_alarms},
