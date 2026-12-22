@@ -1,6 +1,8 @@
 package io.github.pegacha.retrowatch.notifications
 
 import android.app.Notification
+import android.app.NotificationManager
+import android.os.SystemClock
 import android.os.Build
 import android.provider.Telephony
 import android.service.notification.NotificationListenerService
@@ -23,6 +25,9 @@ class NotificationForwarder : NotificationListenerService() {
     /** Last text forwarded per notification, so updates that don't change the text aren't re-sent. */
     private val lastForwardedText = mutableMapOf<String, String>()
 
+    /** When each app's text was last forwarded, so one posted again and again buzzes once. */
+    private val recentlyForwarded = mutableMapOf<String, Long>()
+
     override fun onNotificationPosted(notification: StatusBarNotification) {
         if (!shouldForward(notification)) return
         notificationApps.recordSeen(notification.packageName)
@@ -31,6 +36,7 @@ class NotificationForwarder : NotificationListenerService() {
         val text = formatText(notification.notification) ?: return
         if (lastForwardedText[notification.key] == text) return
         lastForwardedText[notification.key] = text
+        if (!isCall(notification) && sentRecently(notification.packageName, text)) return
 
         watchManager.sendNotification(typeFor(notification), text)
     }
@@ -44,7 +50,33 @@ class NotificationForwarder : NotificationListenerService() {
         if (notification.packageName == packageName || isGroupSummary) return false
         if (phoneOptions.followDoNotDisturb && !passesDoNotDisturb(notification)) return false
         // A ringing call's notification is "ongoing", like an active call's; only the ringing one goes out.
-        return if (isCall(notification)) phoneOptions.forwardCalls && isIncomingCall(notification) else !notification.isOngoing
+        if (isCall(notification)) return phoneOptions.forwardCalls && isIncomingCall(notification)
+        return !notification.isOngoing && !isBackgroundNotice(notification.notification) && !isSilent(notification)
+    }
+
+    /** Progress, a service at work, or a status: "Updating...", "Syncing...", downloads. */
+    private fun isBackgroundNotice(notification: Notification): Boolean {
+        val extras = notification.extras
+        val showsProgress = extras.getInt(Notification.EXTRA_PROGRESS_MAX) > 0 ||
+            extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE)
+        return showsProgress || notification.category in BACKGROUND_CATEGORIES
+    }
+
+    /** Whether the phone itself shows it without a sound or a buzz (a low or minimum importance channel). */
+    private fun isSilent(notification: StatusBarNotification): Boolean {
+        val ranking = Ranking()
+        val ranked = currentRanking?.getRanking(notification.key, ranking) ?: false
+        return ranked && ranking.importance < NotificationManager.IMPORTANCE_DEFAULT
+    }
+
+    /** True if this app sent the same text within [REPEAT_WINDOW_MS]; otherwise notes it as sent now. */
+    private fun sentRecently(packageName: String, text: String): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        recentlyForwarded.values.removeAll { now - it > REPEAT_WINDOW_MS }
+        val key = "$packageName\n$text"
+        if (key in recentlyForwarded) return true
+        recentlyForwarded[key] = now
+        return false
     }
 
     /** Whether Do Not Disturb, with its exceptions, lets this notification through on the phone. */
@@ -93,6 +125,15 @@ class NotificationForwarder : NotificationListenerService() {
     }
 
     private companion object {
+        const val REPEAT_WINDOW_MS = 15 * 60 * 1000L
+
+        val BACKGROUND_CATEGORIES = setOf(
+            Notification.CATEGORY_PROGRESS,
+            Notification.CATEGORY_SERVICE,
+            Notification.CATEGORY_STATUS,
+            Notification.CATEGORY_TRANSPORT,
+        )
+
         // Package names the vendor app recognises, plus a few obvious ones.
         val APP_TYPES = mapOf(
             "com.whatsapp" to NotificationType.WHATSAPP,
