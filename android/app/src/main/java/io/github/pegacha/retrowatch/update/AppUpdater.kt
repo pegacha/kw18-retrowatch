@@ -3,6 +3,7 @@ package io.github.pegacha.retrowatch.update
 import android.content.Context
 import android.util.Log
 import io.github.pegacha.retrowatch.BuildConfig
+import io.github.pegacha.retrowatch.watch.WatchManager
 import java.time.LocalDateTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,11 +28,11 @@ data class UpdateState(
  * Keeps the app up to date from the project's GitHub releases: checks when the app starts
  * and then every hour, and installs any newer build straight away.
  */
-class AppUpdater(context: Context) {
+class AppUpdater(context: Context, watchManager: WatchManager) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val checker = ReleaseChecker()
-    private val installer = UpdateInstaller(context.applicationContext)
+    private val installer = UpdateInstaller(context.applicationContext, watchManager)
     private val checkLock = Mutex()
 
     private val _state = MutableStateFlow(UpdateState())

@@ -8,7 +8,9 @@ import android.os.Build
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import io.github.pegacha.retrowatch.watch.WatchManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
@@ -17,12 +19,17 @@ import kotlinx.coroutines.withContext
  * On Android 12+ the install needs no tap when this app is the one that installed itself
  * last time. The first update after an adb install still asks once (see InstallResultReceiver).
  */
-class UpdateInstaller(private val context: Context) {
+class UpdateInstaller(private val context: Context, private val watchManager: WatchManager) {
 
     suspend fun install(release: Release) {
         val apk = download(release)
         try {
-            writeSession(apk)
+            // Installing ends the app, and a watch update with it: it waits for a transfer to
+            // finish, and none starts while the installer gets going.
+            watchManager.whenIdle {
+                writeSession(apk)
+                delay(INSTALL_STARTS_WITHIN_MS)
+            }
         } finally {
             apk.delete()
         }
@@ -77,5 +84,6 @@ class UpdateInstaller(private val context: Context) {
 
     private companion object {
         const val TIMEOUT_MS = 60_000
+        const val INSTALL_STARTS_WITHIN_MS = 15_000L
     }
 }

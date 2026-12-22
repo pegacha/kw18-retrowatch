@@ -21,6 +21,7 @@ import androidx.health.connect.client.units.Percentage
 import androidx.health.connect.client.units.Pressure
 import io.github.pegacha.retrowatch.history.HistoryState
 import io.github.pegacha.retrowatch.history.HistoryStore
+import io.github.pegacha.retrowatch.history.SleepNight
 import io.github.pegacha.retrowatch.history.StoredSlot
 import io.github.pegacha.retrowatch.protocol.SleepState
 import java.time.Duration
@@ -43,7 +44,10 @@ import kotlinx.coroutines.sync.withLock
 /** What the Health Connect card shows. */
 data class HealthConnectState(
     val available: Boolean = false,
+    /** At least one kind of record may be written. */
     val permitted: Boolean = false,
+    /** Some kinds may not: those are left out. */
+    val partly: Boolean = false,
     val lastExport: LocalDateTime? = null,
     val error: String? = null,
 )
@@ -52,8 +56,10 @@ data class HealthConnectState(
  * Copies the watch's history into Health Connect after every history sync: steps,
  * distance, calories, heart rate, blood pressure, SpO2 and sleep stages.
  *
- * Each record has a fixed id per slot (or per night), and a version that grows with its
- * value, so sending the same slot again replaces the older copy instead of adding a second.
+ * Each record has a fixed id per slot (or per night), and a version that grows with every
+ * change, so sending the same slot again replaces the older copy instead of adding a second.
+ * Only slots that changed since the last export go out, however old they are: a watch that was
+ * away for days brings its history later.
  */
 class HealthConnectExport(
     context: Context,
@@ -91,19 +97,25 @@ class HealthConnectExport(
 
     private suspend fun exportNew() = exportLock.withLock {
         val client = client() ?: return@withLock
-        val permitted = client.permissionController.getGrantedPermissions().containsAll(PERMISSIONS)
-        _state.update { it.copy(permitted = permitted) }
-        if (!permitted) return@withLock
+        val granted = client.permissionController.getGrantedPermissions().intersect(PERMISSIONS)
+        _state.update { it.copy(permitted = granted.isNotEmpty(), partly = granted.size < PERMISSIONS.size) }
+        if (granted.isEmpty()) return@withLock
 
-        val now = LocalDateTime.now()
-        // Re-send the last day: its slots may have filled up since the last export.
-        val from = lastExportedUntil()?.minusDays(1) ?: now.minusDays(FIRST_EXPORT_DAYS)
         try {
-            val records = slotRecords(store.slotsSince(from)) + sleepRecords(from.toLocalDate(), now.toLocalDate())
+            // A kind allowed since the last export has none of its records there yet.
+            val before = preferences.getStringSet(KEY_PERMISSIONS, emptySet()).orEmpty()
+            val exported = if (before.containsAll(granted)) preferences.getLong(KEY_REVISION, 0) else 0
+            val revision = store.latestRevision()
+            val slots = store.changedSince(exported, from = LocalDateTime.now().minusDays(OLDEST_DAYS))
+            val records = (slotRecords(slots) + sleepRecords(slots))
+                .filter { HealthPermission.getWritePermission(it::class) in granted }
             records.chunked(MAX_RECORDS_PER_CALL).forEach { client.insertRecords(it) }
-            preferences.edit { putString(KEY_EXPORTED_UNTIL, now.toString()) }
-            _state.update { it.copy(lastExport = now, error = null) }
-            Log.i(TAG, "Exported ${records.size} records from $from")
+            preferences.edit {
+                putLong(KEY_REVISION, revision)
+                putStringSet(KEY_PERMISSIONS, granted)
+            }
+            _state.update { it.copy(lastExport = LocalDateTime.now(), error = null) }
+            Log.i(TAG, "Exported ${records.size} records")
         } catch (error: Exception) {
             Log.w(TAG, "Export failed", error)
             _state.update { it.copy(error = error.message ?: error.javaClass.simpleName) }
@@ -118,24 +130,24 @@ class HealthConnectExport(
 
         buildList {
             if (slot.steps > 0) {
-                add(StepsRecord(start.toInstant(), offset, end.toInstant(), offset, slot.steps.toLong(), metadata("steps-$id", slot.steps)))
+                add(StepsRecord(start.toInstant(), offset, end.toInstant(), offset, slot.steps.toLong(), metadata("steps-$id", slot.revision)))
             }
             if (slot.distance > 0) {
-                add(DistanceRecord(start.toInstant(), offset, end.toInstant(), offset, Length.meters(slot.distance.toDouble()), metadata("distance-$id", slot.distance)))
+                add(DistanceRecord(start.toInstant(), offset, end.toInstant(), offset, Length.meters(slot.distance.toDouble()), metadata("distance-$id", slot.revision)))
             }
             if (slot.calories > 0) {
-                add(ActiveCaloriesBurnedRecord(start.toInstant(), offset, end.toInstant(), offset, Energy.kilocalories(slot.calories.toDouble()), metadata("calories-$id", slot.calories)))
+                add(ActiveCaloriesBurnedRecord(start.toInstant(), offset, end.toInstant(), offset, Energy.kilocalories(slot.calories.toDouble()), metadata("calories-$id", slot.revision)))
             }
             if (slot.heartRate > 0) {
                 val sample = HeartRateRecord.Sample(start.toInstant(), slot.heartRate.toLong())
-                add(HeartRateRecord(start.toInstant(), offset, start.toInstant().plusSeconds(1), offset, listOf(sample), metadata("heart-$id", 1)))
+                add(HeartRateRecord(start.toInstant(), offset, start.toInstant().plusSeconds(1), offset, listOf(sample), metadata("heart-$id", slot.revision)))
             }
             if (slot.systolic > 0 && slot.diastolic > 0) {
                 add(
                     BloodPressureRecord(
                         time = start.toInstant(),
                         zoneOffset = offset,
-                        metadata = metadata("pressure-$id", 1),
+                        metadata = metadata("pressure-$id", slot.revision),
                         systolic = Pressure.millimetersOfMercury(slot.systolic.toDouble()),
                         diastolic = Pressure.millimetersOfMercury(slot.diastolic.toDouble()),
                         bodyPosition = BloodPressureRecord.BODY_POSITION_UNKNOWN,
@@ -144,50 +156,30 @@ class HealthConnectExport(
                 )
             }
             if (slot.bloodOxygen > 0) {
-                add(OxygenSaturationRecord(start.toInstant(), offset, Percentage(slot.bloodOxygen.toDouble()), metadata("oxygen-$id", 1)))
+                add(OxygenSaturationRecord(start.toInstant(), offset, Percentage(slot.bloodOxygen.toDouble()), metadata("oxygen-$id", slot.revision)))
             }
         }
     }
 
-    /** One sleep session per night that has sleep, with a stage for each run of equal minutes. */
-    private fun sleepRecords(firstMorning: LocalDate, lastMorning: LocalDate): List<Record> {
-        val records = mutableListOf<Record>()
-        var morning = firstMorning
-        while (!morning.isAfter(lastMorning)) {
-            val minutes = store.sleepMinutesOfNight(morning)
-            if (minutes.isNotEmpty()) records += sleepSession(morning, minutes)
-            morning = morning.plusDays(1)
+    /** One session for each night [changed] touches, with a stage for each run of equal minutes. */
+    private fun sleepRecords(changed: List<StoredSlot>): List<Record> =
+        changed.groupBy { SleepNight.morningOf(it.start) }.mapNotNull { (morning, slots) ->
+            morning?.let { sleepSession(it, slots.maxOf { slot -> slot.revision }) }
         }
-        return records
-    }
 
-    private fun sleepSession(morning: LocalDate, minutes: List<Pair<LocalDateTime, SleepState>>): SleepSessionRecord {
+    private fun sleepSession(morning: LocalDate, revision: Long): SleepSessionRecord? {
         val zone = ZoneId.systemDefault()
-        val stages = mutableListOf<SleepSessionRecord.Stage>()
-        var runStart = minutes.first()
-        var previous = runStart
-        for (minute in minutes.drop(1) + listOf(null)) {
-            val continuesRun = minute != null && minute.second == runStart.second && minute.first == previous.first.plusMinutes(1)
-            if (!continuesRun) {
-                stages += SleepSessionRecord.Stage(
-                    startTime = runStart.first.atZone(zone).toInstant(),
-                    endTime = previous.first.plusMinutes(1).atZone(zone).toInstant(),
-                    stage = stageType(runStart.second),
-                )
-                if (minute != null) runStart = minute
-            }
-            if (minute != null) previous = minute
-        }
-
-        val start = minutes.first().first.atZone(zone)
-        val end = minutes.last().first.plusMinutes(1).atZone(zone)
+        val stages = SleepNight.stages(store.sleepMinutesOfNight(morning), zone)
+        if (stages.isEmpty()) return null
+        val start = stages.first().start
+        val end = stages.last().end
         return SleepSessionRecord(
-            startTime = start.toInstant(),
-            startZoneOffset = start.offset,
-            endTime = end.toInstant(),
-            endZoneOffset = end.offset,
-            metadata = metadata("sleep-$morning", minutes.size),
-            stages = stages,
+            startTime = start,
+            startZoneOffset = zone.rules.getOffset(start),
+            endTime = end,
+            endZoneOffset = zone.rules.getOffset(end),
+            metadata = metadata("sleep-$morning", revision),
+            stages = stages.map { SleepSessionRecord.Stage(it.start, it.end, stageType(it.state)) },
         )
     }
 
@@ -198,11 +190,8 @@ class HealthConnectExport(
         SleepState.DEEP -> SleepSessionRecord.STAGE_TYPE_DEEP
     }
 
-    private fun metadata(id: String, version: Int) =
-        Metadata.autoRecorded(device = watch, clientRecordId = id, clientRecordVersion = version.toLong())
-
-    private fun lastExportedUntil(): LocalDateTime? =
-        preferences.getString(KEY_EXPORTED_UNTIL, null)?.let(LocalDateTime::parse)
+    private fun metadata(id: String, version: Long) =
+        Metadata.autoRecorded(device = watch, clientRecordId = id, clientRecordVersion = version)
 
     companion object {
         /** What RetroWatch asks Health Connect for: writing only, it never reads. */
@@ -217,8 +206,9 @@ class HealthConnectExport(
         )
 
         private const val TAG = "HealthConnect"
-        private const val KEY_EXPORTED_UNTIL = "exported_until"
-        private const val FIRST_EXPORT_DAYS = 30L
+        private const val KEY_REVISION = "exported_revision"
+        private const val KEY_PERMISSIONS = "exported_permissions"
+        private const val OLDEST_DAYS = 30L
         private const val MAX_RECORDS_PER_CALL = 500
         private val SLOT_LENGTH: Duration = Duration.ofMinutes(15)
     }

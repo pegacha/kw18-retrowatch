@@ -31,6 +31,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -39,7 +40,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
@@ -48,7 +52,6 @@ import io.github.pegacha.retrowatch.R
 import io.github.pegacha.retrowatch.ble.ConnectionState
 import io.github.pegacha.retrowatch.protocol.Alarm
 import io.github.pegacha.retrowatch.protocol.DailyReminders
-import io.github.pegacha.retrowatch.protocol.FaceTransfer
 import io.github.pegacha.retrowatch.protocol.TimeWindow
 import io.github.pegacha.retrowatch.protocol.WatchCommands
 import io.github.pegacha.retrowatch.protocol.WatchLanguage
@@ -67,11 +70,11 @@ import kotlin.math.roundToInt
 private enum class SettingsPage(val title: String, @DrawableRes val icon: Int, val summary: String) {
     WATCH_FACE("Watch face", R.drawable.ic_tab_watch, "The original face, or one of the templates"),
     SCREENS("Watch screens", R.drawable.ic_display, "Which screens the button steps through"),
-    DISPLAY("Time and display", R.drawable.ic_display, "Clock format, language, screen time, raise to wake"),
+    DISPLAY("Time and display", R.drawable.ic_display, "Clock format, screen time, raise to wake"),
     ALARMS("Alarms", R.drawable.ic_alarms, "The watch's alarms, and Sleep as Android's"),
     REMINDERS("Reminders", R.drawable.ic_reminders, "Move, drink water, take a breath"),
     QUIET("Quiet and alerts", R.drawable.ic_notifications, "Do not disturb, phone out of reach"),
-    HEALTH("Health", R.drawable.ic_health, "Sleep tracking, heart rate, measurements"),
+    HEALTH("Health", R.drawable.ic_health, "What the watch keeps track of"),
     PROFILE("You", R.drawable.ic_profile, "Age, height, weight, step goal"),
     UPDATES("App updates", R.drawable.ic_update, "The installed build, and checking for a new one"),
     ABOUT("About", R.drawable.ic_about, "What RetroWatch is, and credits"),
@@ -98,28 +101,24 @@ fun SettingsTab(viewModel: MainViewModel, modifier: Modifier, onOpenAppearance: 
     val updates by viewModel.updates.collectAsStateWithLifecycle()
     val faceSend by viewModel.faceSend.collectAsStateWithLifecycle()
     val connected = status.connection == ConnectionState.READY
-    val takesFaces = status.runningRetroWatch && (status.deviceInfo?.firmwareVersion ?: 0) >= FaceTransfer.FIRST_VERSION
-    var draft by remember(saved) { mutableStateOf(saved) }
+    val draft = viewModel.settingsDraft ?: saved
     var page by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
     BackHandler(enabled = page != null) { page = null }
 
     Column(modifier) {
-        if (draft != saved) {
-            SaveBar(
-                connected = status.connection == ConnectionState.READY,
-                onSave = { viewModel.saveWatchSettings(draft) },
-                onDiscard = { draft = saved },
-            )
+        // The face has its own button, on its page.
+        if (draft.withFaceOf(saved) != saved) {
+            SaveBar(connected, onSave = viewModel::saveSettings, onDiscard = viewModel::undoSettings)
         }
         // A new scroll position for each page.
         key(page) {
             TabContent(Modifier.weight(1f)) {
                 val shown = page
                 if (shown == null) {
-                    SettingsList(status.runningRetroWatch, onOpen = { page = it }, onOpenAppearance, onOpenFirmware)
+                    SettingsList(status.hasRetroWatch, onOpen = { page = it }, onOpenAppearance, onOpenFirmware)
                 } else {
                     PageHeader(shown.title, onBack = { page = null })
-                    val onChange = { changed: WatchSettings -> draft = changed }
+                    val onChange = viewModel::editSettings
                     when (shown) {
                         SettingsPage.WATCH_FACE -> WatchFaceSection(
                             draft,
@@ -128,21 +127,16 @@ fun SettingsTab(viewModel: MainViewModel, modifier: Modifier, onOpenAppearance: 
                             onChange,
                             faceSend = faceSend,
                             connected = connected,
-                            takesFaces = takesFaces,
-                            onPutOnWatch = { chosen ->
-                                if (chosen.originalFace) {
-                                    viewModel.putOriginalFace(chosen, takesFaces)
-                                } else {
-                                    viewModel.putTemplateFace(chosen)
-                                }
-                            },
+                            takesFaces = status.takesFaces,
+                            customFace = status.customFace,
+                            onPutOnWatch = viewModel::putFaceOnWatch,
                         )
                         SettingsPage.SCREENS -> ScreensPage(draft, onChange)
-                        SettingsPage.DISPLAY -> DisplayPage(draft, onChange)
+                        SettingsPage.DISPLAY -> DisplayPage(draft, status.hasRetroWatch, onChange)
                         SettingsPage.ALARMS -> AlarmsPage(draft, onChange)
                         SettingsPage.REMINDERS -> RemindersPage(draft, onChange)
                         SettingsPage.QUIET -> QuietPage(draft, onChange)
-                        SettingsPage.HEALTH -> HealthPage(draft, onChange)
+                        SettingsPage.HEALTH -> HealthPage(draft, status.hasRetroWatch, onChange)
                         SettingsPage.PROFILE -> ProfilePage(draft, onChange)
                         SettingsPage.UPDATES -> UpdatesPage(updates, permissions.installUpdates, viewModel::checkForUpdates)
                         SettingsPage.ABOUT -> AboutPage()
@@ -155,14 +149,14 @@ fun SettingsTab(viewModel: MainViewModel, modifier: Modifier, onOpenAppearance: 
 
 @Composable
 private fun SettingsList(
-    runningRetroWatch: Boolean,
+    hasRetroWatch: Boolean,
     onOpen: (SettingsPage) -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenFirmware: () -> Unit,
 ) {
     Section(title = "Watch", icon = R.drawable.ic_tab_watch) {
         // The stock firmware's faces can't change, nor its screens.
-        if (runningRetroWatch) {
+        if (hasRetroWatch) {
             PageRow(SettingsPage.WATCH_FACE, onOpen)
             PageRow(SettingsPage.SCREENS, onOpen)
         }
@@ -262,11 +256,11 @@ private fun ScreenOnTimeRow(seconds: Int, onChange: (Int) -> Unit) {
 }
 
 @Composable
-private fun DisplayPage(settings: WatchSettings, onChange: (WatchSettings) -> Unit) {
+private fun DisplayPage(settings: WatchSettings, hasRetroWatch: Boolean, onChange: (WatchSettings) -> Unit) {
     var choosingLanguage by remember { mutableStateOf(false) }
     var naming by remember { mutableStateOf(false) }
 
-    Section(title = "Clock and language", icon = R.drawable.ic_display) {
+    Section(title = "Clock", icon = R.drawable.ic_display) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -277,14 +271,17 @@ private fun DisplayPage(settings: WatchSettings, onChange: (WatchSettings) -> Un
             Text(settings.watchName)
         }
         SwitchRow("12-hour clock", settings.twelveHourClock) { onChange(settings.copy(twelveHourClock = it)) }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { choosingLanguage = true },
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("Language")
-            Text(languageName(settings.language))
+        // RetroWatch's own texts are in English only.
+        if (!hasRetroWatch) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { choosingLanguage = true },
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Language")
+                Text(languageName(settings.language))
+            }
         }
         ScreenOnTimeRow(settings.screenOnSeconds) { onChange(settings.copy(screenOnSeconds = it)) }
     }
@@ -348,7 +345,11 @@ private fun AlarmEditor(alarm: Alarm, onChange: (Alarm) -> Unit) {
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodySmall,
             )
-            Switch(checked = alarm.enabled, onCheckedChange = { onChange(alarm.copy(enabled = it)) })
+            Switch(
+                checked = alarm.enabled,
+                onCheckedChange = { onChange(alarm.copy(enabled = it)) },
+                modifier = Modifier.semantics { contentDescription = "Alarm at ${alarm.time.format(TIME_FORMAT)}" },
+            )
         }
         if (alarm.enabled) {
             DayChips(alarm.days) { onChange(alarm.copy(days = it)) }
@@ -401,12 +402,15 @@ private fun QuietPage(settings: WatchSettings, onChange: (WatchSettings) -> Unit
 }
 
 @Composable
-private fun HealthPage(settings: WatchSettings, onChange: (WatchSettings) -> Unit) {
+private fun HealthPage(settings: WatchSettings, hasRetroWatch: Boolean, onChange: (WatchSettings) -> Unit) {
     val heartRate = settings.heartRateAlarm
 
     Section(title = "Sleep", icon = R.drawable.ic_sleep) {
         ScheduledSwitchRows("Track sleep", settings.sleepTracking) { onChange(settings.copy(sleepTracking = it)) }
     }
+    // RetroWatch only measures when asked.
+    if (hasRetroWatch) return
+
     Section(title = "Heart rate", icon = R.drawable.ic_health) {
         SwitchRow("High heart rate alert", heartRate.enabled) {
             onChange(settings.copy(heartRateAlarm = heartRate.copy(enabled = it)))
@@ -436,7 +440,10 @@ private fun DailyRemindersEditor(label: String, reminders: DailyReminders, maxTi
         reminders.times.sorted().forEach { time ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TimeButton(time) { picked -> onChange(reminders.copy(times = (reminders.times - time + picked).distinct())) }
-                TextButton(onClick = { onChange(reminders.copy(times = reminders.times - time)) }) { Text("×") }
+                TextButton(
+                    onClick = { onChange(reminders.copy(times = reminders.times - time)) },
+                    modifier = Modifier.semantics { contentDescription = "Remove ${time.format(TIME_FORMAT)}" },
+                ) { Text("×") }
             }
         }
         if (reminders.times.size < maxTimes) {
@@ -468,12 +475,12 @@ private fun ProfilePage(settings: WatchSettings, onChange: (WatchSettings) -> Un
             FilterChip(selected = profile.isMale, onClick = { onChange(settings.copy(profile = profile.copy(isMale = true))) }, label = { Text("Male") })
             FilterChip(selected = !profile.isMale, onClick = { onChange(settings.copy(profile = profile.copy(isMale = false))) }, label = { Text("Female") })
         }
-        NumberField("Age", profile.age) { onChange(settings.copy(profile = profile.copy(age = it))) }
-        NumberField("Height (cm)", profile.heightCm) { onChange(settings.copy(profile = profile.copy(heightCm = it))) }
-        NumberField("Weight (kg)", profile.weightKg) { onChange(settings.copy(profile = profile.copy(weightKg = it))) }
+        NumberField("Age", profile.age, 1..120) { onChange(settings.copy(profile = profile.copy(age = it))) }
+        NumberField("Height (cm)", profile.heightCm, 50..250) { onChange(settings.copy(profile = profile.copy(heightCm = it))) }
+        NumberField("Weight (kg)", profile.weightKg, 20..250) { onChange(settings.copy(profile = profile.copy(weightKg = it))) }
     }
     Section(title = "Goal", icon = R.drawable.ic_steps) {
-        NumberField("Daily step goal", profile.stepGoal) { onChange(settings.copy(profile = profile.copy(stepGoal = it))) }
+        NumberField("Daily step goal", profile.stepGoal, 100..100_000) { onChange(settings.copy(profile = profile.copy(stepGoal = it))) }
     }
 }
 
@@ -505,6 +512,7 @@ private fun AboutPage() {
         CreditLink(APP_ICON_CREDIT, APP_ICON_CREDIT_LINK)
         CreditLink(ICONS_CREDIT, ICONS_CREDIT_LINK)
         CreditLink(WATCH_ICONS_CREDIT, WATCH_ICONS_CREDIT_LINK)
+        CreditLink(LIBRARIES_CREDIT, LIBRARIES_CREDIT_LINK)
     }
 }
 
@@ -528,6 +536,8 @@ private const val ICONS_CREDIT = "Other icons created by juicy_fish - Flaticon"
 private const val ICONS_CREDIT_LINK = "https://www.flaticon.com/authors/juicy-fish"
 private const val WATCH_ICONS_CREDIT = "Watch face weather icons: Uicons by Flaticon"
 private const val WATCH_ICONS_CREDIT_LINK = "https://www.flaticon.com/uicons"
+private const val LIBRARIES_CREDIT = "Libraries: AndroidX and Kotlin, under the Apache License 2.0"
+private const val LIBRARIES_CREDIT_LINK = "https://github.com/pegacha/kw18-retrowatch/blob/main/THIRD_PARTY.md"
 
 @Composable
 private fun ScheduledSwitchRows(label: String, value: ScheduledSwitch, onChange: (ScheduledSwitch) -> Unit) {
@@ -571,15 +581,27 @@ private fun DayChips(days: Set<DayOfWeek>, onChange: (Set<DayOfWeek>) -> Unit) {
     }
 }
 
+/** A whole number in [range]. It can be emptied while typing; [value] only changes for one that fits. */
 @Composable
-private fun NumberField(label: String, value: Int, onChange: (Int) -> Unit) {
+private fun NumberField(label: String, value: Int, range: IntRange, onChange: (Int) -> Unit) {
+    var text by rememberSaveable { mutableStateOf(value.toString()) }
+    LaunchedEffect(value) {
+        if (text.toIntOrNull() in range) text = value.toString()
+    }
     OutlinedTextField(
-        value = value.toString(),
-        onValueChange = { text -> text.filter(Char::isDigit).take(6).toIntOrNull()?.let(onChange) },
+        value = text,
+        onValueChange = { typed ->
+            text = typed.filter(Char::isDigit).take(6)
+            text.toIntOrNull()?.takeIf { it in range }?.let(onChange)
+        },
         label = { Text(label) },
+        isError = text.toIntOrNull() !in range,
+        supportingText = { if (text.toIntOrNull() !in range) Text("${range.first} to ${range.last}") },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { if (!it.isFocused) text = value.toString() },
     )
 }
 

@@ -16,6 +16,7 @@ import android.content.IntentFilter
 import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
+import io.github.pegacha.retrowatch.BuildConfig
 import io.github.pegacha.retrowatch.protocol.WatchUuids
 import io.github.pegacha.retrowatch.protocol.toHex
 import kotlinx.coroutines.CompletableDeferred
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -76,8 +78,18 @@ class WatchConnection(
      */
     val linkSettings: StateFlow<LinkSettings?> = _linkSettings.asStateFlow()
 
+    /**
+     * Guards which link there is ([gatt], [address], the jobs below and [state]): the app's
+     * calls, Android's callbacks and scan results all arrive on threads of their own.
+     */
+    private val linkLock = Any()
+
+    @Volatile
     private var gatt: BluetoothGatt? = null
     private val operationLock = Mutex()
+
+    /** Held for a whole message, so the packets of two never mix: the watch puts them together again. */
+    private val messageLock = Mutex()
 
     /** The watch to stay connected to, or null after [disconnect]. */
     @Volatile
@@ -85,6 +97,9 @@ class WatchConnection(
 
     /** The one scheduled reconnection, if any. */
     private var reconnectJob: Job? = null
+
+    /** Gives up on a link that isn't ready in time; see [expectReadyWithin]. */
+    private var setupJob: Job? = null
 
     /** Watches for the watch's advertising while autoConnect waits; see [lookFor]. */
     private val lookout = WatchLookout(context, scope)
@@ -104,6 +119,10 @@ class WatchConnection(
     @Volatile
     private var lastFailure: String? = null
 
+    /** True once the app has asked for another interval on this link than the watch's own. */
+    @Volatile
+    var intervalRequested = false
+        private set
 
     /** Set when the watch's firmware is about to change, so its service list must be read afresh. */
     @Volatile
@@ -124,7 +143,7 @@ class WatchConnection(
                     logEvent("Bluetooth switched off")
                     closeLink(ConnectionState.BLUETOOTH_OFF)
                 }
-                BluetoothAdapter.STATE_ON -> {
+                BluetoothAdapter.STATE_ON -> synchronized(linkLock) {
                     logEvent("Bluetooth switched on")
                     failedAttempts = 0
                     address?.let { openConnection(it, autoConnect = false) }
@@ -146,7 +165,7 @@ class WatchConnection(
      * Connects with autoConnect, so Android reconnects by itself whenever the watch comes back
      * into range. The first connection can take a few seconds longer because of this.
      */
-    fun connect(address: String) {
+    fun connect(address: String): Unit = synchronized(linkLock) {
         disconnect()
         this.address = address
         openConnection(address, autoConnect = true)
@@ -157,7 +176,7 @@ class WatchConnection(
      * Drops whatever attempt is waiting and tries directly, which is quicker than autoConnect.
      * Does nothing while the link is up. If this attempt fails, autoConnect takes over again.
      */
-    fun connectNow(address: String) {
+    fun connectNow(address: String): Unit = synchronized(linkLock) {
         if (linkUp) return
         disconnect()
         this.address = address
@@ -165,35 +184,73 @@ class WatchConnection(
         openConnection(address, autoConnect = false)
     }
 
-    fun disconnect() {
+    fun disconnect(): Unit = synchronized(linkLock) {
         address = null
         closeLink(ConnectionState.DISCONNECTED)
     }
 
     /** Ends the current link and any planned reconnection, and reports [newState]. */
-    private fun closeLink(newState: ConnectionState) {
+    private fun closeLink(newState: ConnectionState): Unit = synchronized(linkLock) {
         lookout.stop()
         linkUp = false
         _linkSettings.value = null
         reconnectJob?.cancel()
         reconnectJob = null
+        setupJob?.cancel()
+        setupJob = null
         gatt?.let { shutDown(it) }
         gatt = null
         pendingOperation?.complete(null)
         _state.value = newState
     }
 
-    /** Writes packets to the command characteristic, one after another. */
-    suspend fun write(packets: List<ByteArray>): Boolean {
+    /** Drops [link] if it's still the current one, and plans the next attempt. */
+    private fun dropLink(link: BluetoothGatt, reason: String): Unit = synchronized(linkLock) {
+        // A dropped connection object is closed, never reused: reusing it piles up connection
+        // requests that all fail together.
+        shutDown(link)
+        if (gatt !== link) return
+        gatt = null
+        linkUp = false
+        _linkSettings.value = null
+        setupJob?.cancel()
+        lastFailure = reason
+        finishOperation(null)
+        if (address != null) {
+            _state.value = ConnectionState.CONNECTING
+            reconnectAfterBackoff()
+        }
+    }
+
+    /**
+     * Android sometimes never reports how an attempt ended, or a link comes up and its services
+     * never arrive. Either way the link is dropped after [timeoutMs] and tried afresh.
+     */
+    private fun expectReadyWithin(timeoutMs: Long) {
+        setupJob?.cancel()
+        setupJob = scope.launch {
+            delay(timeoutMs)
+            synchronized(linkLock) {
+                val link = gatt
+                if (isActive && link != null && _state.value != ConnectionState.READY) {
+                    logEvent("Not ready after ${timeoutMs / 1000} s: starting over")
+                    dropLink(link, "the link never got ready")
+                }
+            }
+        }
+    }
+
+    /** Writes the packets of one message to the command characteristic, one after another. */
+    suspend fun write(packets: List<ByteArray>): Boolean = messageLock.withLock {
         for (packet in packets) {
             val written = runOperation(gatt) { gatt ->
                 val characteristic = commandCharacteristic(gatt) ?: return@runOperation false
-                Log.d(TAG, "-> ${packet.toHex()}")
+                Log.d(TAG, "-> ${describe(packet)}")
                 writeCharacteristic(gatt, characteristic, packet)
             }
-            if (written == null) return false
+            if (written == null) return@withLock false
         }
-        return true
+        true
     }
 
     /**
@@ -263,16 +320,22 @@ class WatchConnection(
      * Drops the link and connects again straight away: for a link that stopped confirming writes
      * while Android still counts it as up. If the attempt fails, autoConnect takes over.
      */
-    fun restartLink() {
+    fun restartLink(): Unit = synchronized(linkLock) {
         val target = address ?: return
         closeLink(ConnectionState.CONNECTING)
         failedAttempts = 0
         openConnection(target, autoConnect = false)
     }
 
-    /** Asks for the shortest connection interval, for transfers. Android relaxes it again on its own. */
+    /** Asks for the shortest connection interval, for transfers. [relaxConnection] ends it. */
     fun requestFastConnection() {
+        intervalRequested = true
         gatt?.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+    }
+
+    /** Back to Android's normal interval after [requestFastConnection], to spare both batteries. */
+    fun relaxConnection() {
+        if (intervalRequested) gatt?.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
     }
 
     /**
@@ -391,8 +454,14 @@ class WatchConnection(
         }
         val device = adapter.getRemoteDevice(address)
 
+        gatt?.let { shutDown(it) }
         _state.value = ConnectionState.CONNECTING
         gatt = device.connectGatt(context, autoConnect, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        when {
+            gatt == null -> reconnectAfterBackoff()
+            autoConnect -> setupJob?.cancel()  // it may well wait for hours
+            else -> expectReadyWithin(ATTEMPT_TIMEOUT_MS)
+        }
     }
 
     /**
@@ -406,9 +475,12 @@ class WatchConnection(
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
             delay(waitMs)
-            address?.let {
-                openConnection(it, autoConnect = true)
-                lookFor(it)
+            synchronized(linkLock) {
+                val target = address
+                if (isActive && target != null && gatt == null) {
+                    openConnection(target, autoConnect = true)
+                    lookFor(target)
+                }
             }
         }
     }
@@ -419,20 +491,23 @@ class WatchConnection(
      */
     private fun lookFor(address: String) {
         lookout.start(address) {
-            if (linkUp || this.address != address) return@start
-            logEvent("Watch seen: connecting directly")
-            // It's in range now, so failures while it was away say nothing about this attempt.
-            failedAttempts = 0
-            reconnectJob?.cancel()
-            val waiting = gatt
-            gatt = null
-            waiting?.let { shutDown(it) }
-            // Connecting straight after closing the waiting request fails with status 133 while
-            // Android is still tearing that request down, so it gets a moment first.
-            reconnectJob = scope.launch {
-                delay(SETTLE_AFTER_CLOSE_MS)
-                if (!linkUp && this@WatchConnection.address == address) {
-                    openConnection(address, autoConnect = false)
+            synchronized(linkLock) {
+                if (linkUp || this.address != address) return@start
+                logEvent("Watch seen: connecting directly")
+                // It's in range now, so failures while it was away say nothing about this attempt.
+                failedAttempts = 0
+                reconnectJob?.cancel()
+                gatt?.let { shutDown(it) }
+                gatt = null
+                // Connecting straight after closing the waiting request fails with status 133 while
+                // Android is still tearing that request down, so it gets a moment first.
+                reconnectJob = scope.launch {
+                    delay(SETTLE_AFTER_CLOSE_MS)
+                    synchronized(linkLock) {
+                        if (isActive && gatt == null && this@WatchConnection.address == address) {
+                            openConnection(address, autoConnect = false)
+                        }
+                    }
                 }
             }
         }
@@ -449,9 +524,21 @@ class WatchConnection(
         }
     }
 
+    private fun onReady(link: BluetoothGatt): Unit = synchronized(linkLock) {
+        if (gatt !== link || !linkUp) return
+        setupJob?.cancel()
+        failedAttempts = 0
+        _state.value = ConnectionState.READY
+    }
+
     private val gattCallback = object : BluetoothGattCallback() {
 
-        override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+        override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int): Unit = synchronized(linkLock) {
+            if (gatt !== this@WatchConnection.gatt) {
+                // An attempt already given up on: were it left to come up, there would be two links.
+                shutDown(gatt)
+                return
+            }
             val stateName = when (newState) {
                 BluetoothProfile.STATE_CONNECTED -> "up"
                 BluetoothProfile.STATE_DISCONNECTED -> "down"
@@ -462,49 +549,35 @@ class WatchConnection(
                 BluetoothProfile.STATE_CONNECTED -> {
                     lookout.stop()
                     linkUp = true
+                    intervalRequested = false
                     _linkSettings.value = null
                     _state.value = ConnectionState.CONNECTING
+                    expectReadyWithin(SETUP_TIMEOUT_MS)
                     if (refreshServices) {
                         refreshServices = false
                         clearServiceCache(gatt)
                     }
-                    gatt.discoverServices()
+                    if (!gatt.discoverServices()) dropLink(gatt, "Android wouldn't read the services")
                 }
-                BluetoothProfile.STATE_DISCONNECTED -> {
-                    linkUp = false
-                    _linkSettings.value = null
-                    // 8 means the watch went silent; 19 means it ended the connection itself.
-                    lastFailure = "the link dropped (Android status $status)"
-                    finishOperation(null)
-                    // A dropped connection object is closed, never reused: reusing it piles up
-                    // connection requests that all fail together.
-                    gatt.close()
-                    if (this@WatchConnection.gatt === gatt) {
-                        this@WatchConnection.gatt = null
-                        if (address != null) {
-                            _state.value = ConnectionState.CONNECTING
-                            reconnectAfterBackoff()
-                        }
-                    }
-                }
+                // 8 means the watch went silent; 19 means it ended the connection itself.
+                BluetoothProfile.STATE_DISCONNECTED -> dropLink(gatt, "the link dropped (Android status $status)")
             }
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 logEvent("Service discovery failed: status $status")
-                gatt.disconnect()
+                dropLink(gatt, "the services couldn't be read")
                 return
             }
             val hasUpdateService = gatt.getService(WatchUuids.TELINK_OTA_SERVICE) != null
             logEvent("Services found: ${gatt.services.size}, update service ${if (hasUpdateService) "present" else "missing"}")
             scope.launch {
                 if (enableNotifications(gatt)) {
-                    failedAttempts = 0
-                    _state.value = ConnectionState.READY
+                    onReady(gatt)
                 } else {
                     Log.w(TAG, "Could not enable notifications; is this a KW18 watch?")
-                    gatt.disconnect()
+                    dropLink(gatt, "its replies couldn't be switched on")
                 }
             }
         }
@@ -598,8 +671,15 @@ class WatchConnection(
 
     private fun handleIncoming(characteristic: BluetoothGattCharacteristic, value: ByteArray) {
         if (characteristic.uuid != WatchUuids.COMMAND_NOTIFY) return
-        Log.d(TAG, "<- ${value.toHex()}")
+        Log.d(TAG, "<- ${describe(value)}")
         _incomingPackets.tryEmit(value.copyOf())
+    }
+
+    /** For the log. Packets hold messages and health readings: only a debug build writes them out. */
+    private fun describe(packet: ByteArray): String = when {
+        BuildConfig.DEBUG -> packet.toHex()
+        packet.isEmpty() -> "empty"
+        else -> "%02X, %d bytes".format(packet[0], packet.size)
     }
 
     companion object {
@@ -618,5 +698,9 @@ class WatchConnection(
         private const val FIRST_RETRY_DELAY_MS = 1_000L
         private const val MAX_RETRY_DELAY_MS = 30_000L
         private const val SETTLE_AFTER_CLOSE_MS = 600L
+        /** Android's own limit for a direct attempt is 30 s. */
+        private const val ATTEMPT_TIMEOUT_MS = 40_000L
+        /** From the link coming up to the replies switched on: 1 to 3 s as a rule. */
+        private const val SETUP_TIMEOUT_MS = 30_000L
     }
 }

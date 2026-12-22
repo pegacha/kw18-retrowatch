@@ -48,18 +48,21 @@ was kept before it, 28 ran on trial; 11,
     stock firmware, only while the screen is off;
   - **do not disturb**: in its window a notification neither buzzes nor
     lights the screen; it waits on the message screen. Alarms still ring;
-  - **raise to wake** (`raise.c`), in its window: the screen faces
-    sideways for half a second (the arm down), then turns to face up or
-    down within 1.5 s and stays 0.2 s. Lying on a table never counts. Not
-    yet tried on a wrist: `72` reports the accelerometer to tune it;
+  - **raise to wake** (`raise.c`), in its window: the watch turns about 25
+    degrees or more from where it pointed over the last second and is held
+    still with its screen up, tilted up to 56 degrees. Lying on a table never
+    counts. It shows the face, or a message that has just come. Up to 32 the
+    screen had to face sideways first and then lie nearly flat, which didn't
+    work on a wrist;
   - **drink-water and breathing reminders**, at the app's times: two
     lines of text for 6 s and three buzzes;
 - from 24, the phone from the watch, with the stock packets the app
   already reads:
-  - a **music** screen: touch plays or pauses (`33 01`, then `33 00`), a
-    3 s hold skips a track (`33 03`);
-  - a **find phone** screen: touch rings the phone (`06 01 01`), touch
-    again or leaving the screen stops it (`06 01 00`);
+  - a **music** screen: a 3 s hold plays or pauses (`33 01`, then `33 00`)
+    and opens a menu with the next and previous track (`33 03`, `33 02`): a
+    press moves, a hold does it;
+  - a **find phone** screen: a 3 s hold rings the phone (`06 01 01`), another
+    one or leaving the screen stops it (`06 01 00`);
   - on an incoming call, a 3 s hold rejects it (`1F`);
   - the **disconnect alert**, when on in the app: "PHONE LOST" and three
     buzzes once the phone has been gone 10 s, outside do not disturb;
@@ -121,6 +124,17 @@ was kept before it, 28 ran on trial; 11,
   takes over only once whole and checked (`face_store.c`); the built-in face
   is the fallback.
 
+- from 33:
+  - a **message** stays on the button for 15 s after it came (a call for the
+    minute it can be rejected); after that the dark watch goes back to the
+    face, and a press shows the time. The messages screen is still there to
+    step to;
+  - a **rescue** erases its bank first, as an update does, so it no longer
+    needs one that is already blank;
+  - a new face is tried once before it counts: one the watch doesn't get
+    through is skipped after the restart;
+  - no sleep is recorded on the charger or switched off.
+
 From 30 a restart keeps the settings, the weather, the messages and the
 history (above); the clock and the slot under way are lost until the app
 connects. Up to 29 all of it was in RAM only. From 32 nothing kept in flash
@@ -178,7 +192,7 @@ GPIO wake bits are set. The info screen shows `SLEEP ON` or `SLEEP OFF`.
 | Input | What |
 |---|---|
 | Button press | next screen: face, activity, sleep, heart rate, messages, music, find phone, stopwatch, power, info. In the message reader, the next page; in the power menu, the next choice; on the camera screen, a photo |
-| Button held 3 s | the screen's action (`screens.h`): read the messages, play or pause, ring the phone, start/stop/reset the stopwatch, open the power menu, measure again; in the reader or a menu, leave it or do it. Switched off, it switches the watch on |
+| Button held 3 s | the screen's action (`screens.h`): read the messages, play or pause, ring the phone, start/stop/reset the stopwatch, open the power menu, measure the heart rate; in the reader or a menu, leave it or do it. Switched off, it switches the watch on |
 | Button held 10 s | go back to the previous firmware, or restart if there's nothing to go back to |
 | Touch | as a 3 s hold (the KW18's touch key reads nothing, though: see the notes) |
 | Any input during "find my watch" | stops it (screen and motor) |
@@ -325,7 +339,7 @@ On the KW18's own flash (the original dump in `firmware/stock`), from
 - `make test-kw18-rescue WATCH_FLASH=… STUCK_IMAGE=…`: a watch stuck in
   rescue mode, from a copy of its flash read over Bluetooth. The model must
   first see what the watch reports; then the catalog's RetroWatch is sent
-  into the blank bank and kept in its first start.
+  as from 33 on, into a bank erased first, and kept in its first start.
 
 All run every phase with every single power cut, and with double power cuts
 where the phase is short enough.
@@ -338,6 +352,13 @@ resends, a sender that skips the start, results.
 other modules: awake on trial, in the first two minutes, through an update
 or a rescue and for every other reason, asleep otherwise, and the wake pins
 and timer it sets.
+
+`test/test_watch.c` runs the whole watch: the real main loop, screens,
+commands, schedule, history, faces and update gate, with only the hardware,
+the Bluetooth stack and `restore.c` simulated. It presses the button, sends
+packets and reads the screen. `test/flash_sim.c` is the flash under the
+tests of saved data: it only clears bits, refuses writes over a page's end,
+and can lose power or fail at any write.
 
 `make check` adds the update path's functions to the list of code allowed to
 write flash, each with the callers allowed to start it.
@@ -402,8 +423,8 @@ write flash, each with the callers allowed to start it.
   ever erased and the watch restarts. Keep, go back and the update
   preparation all need the image on trial or kept. So an image stuck this
   way can't change its flash over Bluetooth at all: RetroWatch 13 on the
-  KW18 got into exactly that state. Before rescue mode is relied on, it needs
-  a safe way to clear the bank the SDK will write to. When that bank is
+  KW18 got into exactly that state. From 33 the rescue has the update gate
+  erase that bank first. Up to 32, when that bank is
   already blank (an update preparation erased it), the rescue works: the
   SDK writes it packet by packet and, if a packet fails, erases what it
   wrote and restarts, blank again. The app sends a rescue only after the
@@ -464,7 +485,7 @@ RetroWatch's own:
 | `7A` | `7A offset(3)` then up to 16 bytes of the face, in order (the last packet padded) | nothing while they fit; else `FA error next(3)`, once, with where the watch is (4: out of order) |
 | `7B` | the face is all there: check it and draw it | `7B 00`; or 5 for missing bytes, 6 + the face's error (`face.h`) for a face that doesn't check out |
 | `7C` | which face is drawn | `7C 01` for one the app sent, `7C 00` for the built-in one |
-| `7D` | back to the built-in face; the stored ones are marked unusable | `7D` |
+| `7D` | back to the built-in face; the stored ones are marked unusable | `7D error`: 0, or 3 if the flash didn't take it |
 | `7E` | the screens a press steps through (from 32): `7E 01 mask(2)`, bit n for screen n from the face (0) to info (9): activity 1, sleep 2, heart rate 3, messages 4, music 5, find phone 6, stopwatch 7, power 8. The face is always on; kept with the settings. `7E 00` asks | `7E mask(2)` |
 
 ## Building
@@ -475,7 +496,7 @@ of which is in this repository.
 ```
 make TC32_HOME=… SDK=…      # _build/retrowatch.bin
 make check TC32_HOME=… SDK=…
-make test        # the power-cut tests, the face against the stock frames, the step counter, the saved data
+make -j6 test    # every host test, side by side
 python3 ../common/pack.py _build/retrowatch.bin retrowatch-update.bin
 ```
 

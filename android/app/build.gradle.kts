@@ -43,7 +43,8 @@ android {
     }
 
     buildTypes {
-        // The debug build is the one published: it keeps the adb tools used for protocol work.
+        // The release build is the one published. The debug one adds the adb tools for protocol work;
+        // with the same key, it installs over the published app and back.
         debug {
             signingConfigs.findByName("retrowatch")?.let { signingConfig = it }
         }

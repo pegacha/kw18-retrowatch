@@ -1,6 +1,5 @@
 package io.github.pegacha.retrowatch.watch
 
-import io.github.pegacha.retrowatch.ble.ConnectionState
 import io.github.pegacha.retrowatch.protocol.WatchCommands
 import io.github.pegacha.retrowatch.protocol.WatchReply
 import io.github.pegacha.retrowatch.settings.WatchSettings
@@ -14,9 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterIsInstance
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -56,14 +53,11 @@ class LiveMeasurement(
             watchManager.replies.filterIsInstance<WatchReply.Measurement>().collect(::onReading)
         }
         scope.launch {
-            watchManager.status
-                .map { it.connection }
-                .distinctUntilChanged()
-                .collectLatest { connection ->
-                    if (connection != ConnectionState.READY) return@collectLatest
-                    delay(AFTER_CONNECT_DELAY_MS) // after the settings, which also set the interval
-                    if (_state.value.running) startOnWatch() else if (restorePending) restoreWatch()
-                }
+            watchManager.sessions.collectLatest { session ->
+                if (session == 0) return@collectLatest
+                delay(AFTER_CONNECT_DELAY_MS) // after the settings, which also set the interval
+                if (_state.value.running) startOnWatch() else if (restorePending) restoreWatch()
+            }
         }
     }
 

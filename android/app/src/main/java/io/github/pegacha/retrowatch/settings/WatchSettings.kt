@@ -11,6 +11,7 @@ import io.github.pegacha.retrowatch.protocol.WatchCommands
 import io.github.pegacha.retrowatch.protocol.WatchLanguage
 import io.github.pegacha.retrowatch.protocol.WatchScreen
 import java.time.DayOfWeek
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.util.Locale
 
@@ -53,6 +54,8 @@ data class WatchSettings(
     val alarms: List<Alarm> = List(Alarm.SLOTS) { slot -> Alarm(slot, enabled = false, time = LocalTime.of(7, 0)) },
     /** Use the last alarm for Sleep as Android's next alarm (see SleepAsAndroidAlarm). */
     val followSleepAsAndroid: Boolean = true,
+    /** When the alarms were last saved: one that rings once is spent after its first time past this. */
+    val alarmsSetAt: LocalDateTime = LocalDateTime.now(),
     /** RetroWatch only: the face's main colour, RGB888. */
     val faceColour: Int = FaceCommands.DEFAULT_MAIN_COLOUR,
     /** RetroWatch only: the face's background colour, RGB888. */
@@ -67,6 +70,41 @@ data class WatchSettings(
     /** The alarms the user sets here; the Sleep as Android slot is left out when it follows that app. */
     val ownAlarms: List<Alarm>
         get() = if (followSleepAsAndroid) alarms.filter { it.slot != SLEEP_AS_ANDROID_SLOT } else alarms
+
+    /** These settings with the watch face of [other]: the face is put on the watch apart from the rest. */
+    fun withFaceOf(other: WatchSettings): WatchSettings = copy(
+        originalFace = other.originalFace,
+        faceDesign = other.faceDesign,
+        faceColour = other.faceColour,
+        faceBackground = other.faceBackground,
+    )
+
+    /** When [alarm] rings for the only time, or null if it repeats or is off. */
+    fun onlyRingOf(alarm: Alarm): LocalDateTime? {
+        if (!alarm.enabled || alarm.days.isNotEmpty()) return null
+        val today = alarmsSetAt.toLocalDate().atTime(alarm.time)
+        return if (today > alarmsSetAt) today else today.plusDays(1)
+    }
+
+    /** These settings with the once-only alarms that have rung by [now] switched off, as on the watch. */
+    fun withoutSpentAlarms(now: LocalDateTime): WatchSettings =
+        copy(alarms = alarms.map { alarm ->
+            if (onlyRingOf(alarm)?.isBefore(now) == true) alarm.copy(enabled = false) else alarm
+        })
+
+    /**
+     * What to keep when the user saves [edited] over these settings at [now]. An alarm left as it
+     * was may have rung while the page was open: that doesn't set it again.
+     */
+    fun replacedBy(edited: WatchSettings, now: LocalDateTime): WatchSettings {
+        val current = withoutSpentAlarms(now)
+        return edited.copy(
+            alarmsSetAt = now,
+            alarms = edited.alarms.mapIndexed { i, alarm ->
+                if (alarm == alarms.getOrNull(i)) current.alarms[i] else alarm
+            },
+        )
+    }
 
     /**
      * All the packets that put these settings on the watch. [retroWatch] adds the ones only

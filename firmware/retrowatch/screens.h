@@ -8,8 +8,11 @@
 //   heart     the last heart rate; a hold measures it (heart.h);
 //   message   how many messages are kept and the newest; a hold opens the
 //             reader (a press turns the page, then goes to the next older
-//             message; a hold closes it). On a call, a hold rejects it;
-//   music     the phone's music: a hold plays or pauses, touch skips;
+//             message; a hold closes it). On a call, a hold rejects it.
+//             It comes up by itself with each message; once dark, and 15 s
+//             after the message, the face takes its place;
+//   music     the phone's music: a hold plays or pauses, and opens a menu
+//             for the next and previous track (a press moves, a hold does it);
 //   find      find the phone: a hold rings it, a hold again stops it;
 //   stopwatch a hold starts, stops, then resets it (stopwatch.h);
 //   power     a hold opens a menu, switch off or restart: a press moves,
@@ -53,7 +56,8 @@ void screens_phone_lost(void);
 // How long an input lights the screen: 5 to 30 s (10 until the app says).
 void screens_set_lit_seconds(int seconds);
 
-// Raise to wake: lights the screen, as a press would.
+// Raise to wake: lights the screen, on the face unless a message has just
+// come or the stopwatch is up.
 void screens_wake(void);
 
 // The app opens (1) or closes (0) its camera screen (opcode 0x07).
@@ -81,7 +85,7 @@ void screens_set_twelve_hour(int on);
 int screens_face_has_colour(int index);
 void screens_set_face_colour(int index, u32 rgb);
 
-// A face the app sent is drawn now (face_store.h), or the built-in one again:
-// the clock screen is redrawn.
-void screens_face_changed(void);
+// A face the app sent is drawn now (face_store.h): the clock screen comes up
+// to show it. Or the built-in one again.
+void screens_show_new_face(void);
 void screens_use_builtin_face(void);

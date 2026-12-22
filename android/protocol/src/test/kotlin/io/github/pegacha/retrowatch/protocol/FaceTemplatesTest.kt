@@ -83,6 +83,25 @@ class FaceTemplatesTest {
     }
 
     @Test
+    fun namesThatStartAlikeStayApart() {
+        val names = mutableListOf<String>()
+        val recording = GlyphRenderer { text, font, size -> names += text; awt.render(text, font, size) }
+        FaceTemplates(recording, Locale.FRENCH).build(FaceDesign(info = setOf(FaceInfo.DATE)))
+        assertTrue(names.toString(), "JUIN" in names && "JUIL" in names && "MAR" in names)
+    }
+
+    /** Accents (SÁB, FÉV, AOÛ) reach over the digits: still on the screen, with every effect. */
+    @Test
+    fun accentedNamesFit() {
+        for (locale in listOf(Locale.forLanguageTag("pt-PT"), Locale.FRENCH, Locale.GERMAN)) {
+            for (template in FaceTemplate.entries) for (effect in TextEffect.entries) {
+                val built = FaceTemplates(awt, locale).build(FaceDesign(template = template, effect = effect))
+                FaceFile.parse(built.bytes).render(values)
+            }
+        }
+    }
+
+    @Test
     fun theDefaultFacesFitEverything() {
         val templates = FaceTemplates(awt, Locale.ENGLISH)
         for (template in FaceTemplate.entries) {
@@ -95,7 +114,7 @@ class FaceTemplatesTest {
     @Test
     fun writesPreviews() {
         val out = File("build/face-previews").apply { mkdirs() }
-        val templates = FaceTemplates(awt, Locale.ENGLISH)
+        val templates = FaceTemplates(awt, Locale.forLanguageTag("pt-PT"))
         for (template in FaceTemplate.entries) for (effect in TextEffect.entries) {
             val design = FaceDesign(template = template, effect = effect, info = FaceInfo.entries.toSet())
             val pixels = FaceFile.parse(templates.build(design).bytes).render(values)
@@ -161,6 +180,7 @@ class FaceTemplatesTest {
         assertEquals(WatchReply.FaceProgress(0, 3, 5), ReplyParser.parse(byteArrayOf(0x79, 0, 3, 5)))
         assertEquals(WatchReply.FaceDataRefused(4, 0x20), ReplyParser.parse(byteArrayOf(0xFA.toByte(), 4, 0x20, 0, 0)))
         assertEquals(WatchReply.FaceResult(0), ReplyParser.parse(byteArrayOf(0x7B, 0)))
+        assertEquals(WatchReply.BuiltInFaceResult(2), ReplyParser.parse(byteArrayOf(0x7D, 2)))
         assertEquals(WatchReply.FaceInUse(true), ReplyParser.parse(byteArrayOf(0x7C, 1)))
     }
 }

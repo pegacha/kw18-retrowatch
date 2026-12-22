@@ -90,17 +90,14 @@ static u32 record_day(u32 record)
 	return get32(bytes);
 }
 
-// The record of `day`, 0 if there is none.
+// The record of `day`, 0 if there is none. All are looked at: the days are
+// out of order once the clock has been set to a wrong date and back.
 static u32 find_day(u32 day)
 {
 	u32 record = ring.newest;
 	for (int i = 0; record && i < DAYS_KEPT; ++i) {
-		u32 found = record_day(record);
-		if (found == day) {
+		if (record_day(record) == day) {
 			return record;
-		}
-		if (found < day) {
-			return 0;
 		}
 		record = records_older(&ring, record);
 	}
@@ -121,19 +118,18 @@ static int read_slot(u32 record, int index, slot_t *out)
 	return 1;
 }
 
-static __attribute__((noinline)) void write_slot(u32 day, int index, const slot_t *slot)
+// Returns 0 if it couldn't be written, as when the clock went back and the
+// slot was written before.
+static __attribute__((noinline)) int write_slot(u32 day, int index, const slot_t *slot)
 {
-	u32 record = ring.newest && record_day(ring.newest) == day ? ring.newest : 0;
+	u32 record = find_day(day);
 	if (!record) {
-		if (ring.newest && record_day(ring.newest) > day) {
-			return;  // the clock went back: that day's past is written already
-		}
 		u8 day_bytes[4];
 		put32(day_bytes, day);
 		record = records_begin(&ring);
 		if (!record || !records_write(record, 0, day_bytes, sizeof day_bytes)
 		    || !records_commit(&ring, record)) {
-			return;
+			return 0;
 		}
 	}
 	u8 bytes[SLOT_SIZE];
@@ -141,7 +137,7 @@ static __attribute__((noinline)) void write_slot(u32 day, int index, const slot_
 	put32(bytes + 2, slot->sleep);
 	bytes[6] = slot->heart;
 	bytes[7] = SLOT_WRITTEN;
-	records_write(record, SLOTS_OFFSET + index * SLOT_SIZE, bytes, sizeof bytes);
+	return records_write(record, SLOTS_OFFSET + index * SLOT_SIZE, bytes, sizeof bytes);
 }
 
 static u32 steps_in_day(u32 day)
@@ -179,10 +175,14 @@ enum sleep_state history_sleep_state(u32 steps, u32 movement, int still)
 	return still >= DEEP_AFTER_STILL_MIN ? SLEEP_DEEP : SLEEP_LIGHT;
 }
 
-static void end_minute(u32 steps_total, u32 movement_total)
+static void end_minute(u32 steps_total, u32 movement_total, int worn)
 {
 	u32 steps = steps_total - minute_steps_from;
 	u32 movement = movement_total - minute_movement_from;
+	if (!worn) {
+		still_minutes = 0;
+		return;  // on the charger or switched off, still isn't asleep
+	}
 	if (steps == 0 && movement <= STILL_MOVEMENT) {
 		if (still_minutes < 0xFFFF) {
 			++still_minutes;
@@ -199,14 +199,16 @@ static void end_minute(u32 steps_total, u32 movement_total)
 static void end_slot(u32 steps_total)
 {
 	slot_t slot = {steps_total - slot_steps_from, slot_sleep, slot_heart};
-	slot_steps_from = steps_total;
-	today_closed += slot.steps;
-	if (slot.steps || slot.sleep || slot.heart) {
-		u32 quarter = minute / SLOT_MINUTES;
-		write_slot(quarter / SLOTS, quarter % SLOTS, &slot);
-	}
 	slot_sleep = 0;
 	slot_heart = 0;
+	if (slot.steps || slot.sleep || slot.heart) {
+		u32 quarter = minute / SLOT_MINUTES;
+		if (!write_slot(quarter / SLOTS, quarter % SLOTS, &slot)) {
+			return;  // its steps go into the next slot
+		}
+	}
+	slot_steps_from = steps_total;
+	today_closed += slot.steps;
 }
 
 // Starts from nothing in RAM, as after a restart: what was saved comes back
@@ -229,7 +231,7 @@ void history_init(void)
 	sleep_end = DEFAULT_SLEEP_END;
 }
 
-void history_poll(int clock_set, u32 now, u32 steps_total, u32 movement_total)
+void history_poll(int clock_set, u32 now, u32 steps_total, u32 movement_total, int worn)
 {
 	steps_now = steps_total;
 	if (!clock_set) {
@@ -248,12 +250,19 @@ void history_poll(int clock_set, u32 now, u32 steps_total, u32 movement_total)
 	if (now_minute == minute) {
 		return;
 	}
-	end_minute(steps_total, movement_total);
-	if (now_minute / SLOT_MINUTES != minute / SLOT_MINUTES) {
+	end_minute(steps_total, movement_total, worn);
+	int same_day = now_minute / MINUTES_PER_DAY == minute / MINUTES_PER_DAY;
+	if (same_day && now_minute < minute) {
+		// The clock went back. This slot comes round again and can only be
+		// written once, so its steps wait until then.
+		slot_sleep = 0;
+	} else if (now_minute / SLOT_MINUTES != minute / SLOT_MINUTES) {
 		end_slot(steps_total);
 	}
-	if (now_minute / MINUTES_PER_DAY != minute / MINUTES_PER_DAY) {
-		today_closed = 0;
+	if (!same_day) {
+		// 0 for a new day, but not if the clock went back to an old one.
+		today_closed = steps_in_day(now_minute / MINUTES_PER_DAY);
+		slot_steps_from = steps_total;
 	}
 	minute = now_minute;
 	minute_steps_from = steps_total;

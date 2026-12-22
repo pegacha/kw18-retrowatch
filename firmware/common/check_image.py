@@ -16,7 +16,10 @@ binary. Fails loudly when:
 - the image header, signature or identity block isn't where the firmware and
   pack.py expect it;
 - the image is too big to sit at 0x20000 without reaching the stock
-  firmware's graphics at 0x3C000.
+  firmware's graphics at 0x3C000;
+- a function guarded here is gone, inlined or renamed, so its guard would
+  check nothing;
+- the variables leave the stack less than MIN_STACK bytes.
 
 Usage: python3 check_image.py image.dis image.sym image.bin
 """
@@ -26,6 +29,12 @@ import struct
 import sys
 
 SECTOR = 0x1000
+
+# RAM ends here, and the stack grows down from it to the variables. The
+# deepest chain of calls takes a little over 1,000 bytes with an interrupt on
+# top (command 72 reports how much was never used).
+RAM_END = 0x80C000
+MIN_STACK = 1200
 
 # The stock update writes our image at 0x20000, and the stock firmware's
 # graphics start at 0x3C000, so an image must stay below 0x1C000 bytes.
@@ -38,7 +47,8 @@ ALLOWED_REFERRERS = {
     # Primitives (SDK flash driver).
     "flash_erase_sector": {"erase_sector", "smp_erase_flash_sector", "otaWrite",
                            "bls_ota_procTimeout", "records_flash_erase"},
-    "flash_page_program": {"program_and_verify", "records_flash_program"},
+    # .data: the SDK's pointer flash_write_page, guarded in the next line.
+    "flash_page_program": {"program_and_verify", "records_flash_program", ".data"},
     "flash_write_page": {"smp_write_flash_page", "ota_set_flag", "otaWrite"},
     "flash_mspi_write_ram": {"flash_page_program", "flash_erase_sector"},
     "flash_write_status": set(),
@@ -61,7 +71,7 @@ ALLOWED_REFERRERS = {
     # The face the app sends (face_store.c), only inside its two slots at
     # 0x3C000-0x73FFF, and who may write it.
     "erase_face_sector": {"face_store_poll"},
-    "program_face": {"face_store_write", "face_store_finish", "face_store_forget"},
+    "program_face": {"face_store_write", "face_store_finish", "face_store_drawn", "face_store_forget"},
     "face_store_write": {"handle_face_data"},
     "face_store_finish": {"handle_face_end"},
     "face_store_forget": {"handle_face_reset"},
@@ -87,6 +97,9 @@ ALLOWED_REFERRERS = {
     "blc_smp_param_Cleanflash": {"blc_smp_param_initFlashAddr", "bls_smp_enableParing"},
 }
 
+# SDK functions the linker leaves out of some images.
+LINKED_AWAY = {"flash_write_status"}
+
 # The SDK flash driver's inner routines: each does a whole flash command with
 # interrupts off and the flash unavailable for code, including the wait for
 # an erase or write to finish (drivers/5316/flash.c). They and everything they
@@ -97,11 +110,14 @@ SECTION_LINE = re.compile(r"^Disassembly of section (\S+):$")
 CALL_LINE = re.compile(r"^\s+[0-9a-f]+: R_TC32_CALL\s+(\S+)$")
 BRANCH_LINE = re.compile(r"\ttjl\t[0-9a-f]+ <([^>+]+)")
 FUNCTION_LINE = re.compile(r"^([0-9a-f]+) <([^>]+)>:$")
+DATA_SECTION_LINE = re.compile(r"^RELOCATION RECORDS FOR \[(\S+)\]:$")
+DATA_RELOCATION_LINE = re.compile(r"^[0-9a-f]+ R_TC32_\w+\s+(\S+)$")
 RELOCATION_LINE = re.compile(r"^\s+[0-9a-f]+: R_TC32_\w+\s+(\S+)$")
 
 
 def referrers(disassembly_path):
-    """Maps each referenced symbol to the set of functions referring to it."""
+    """Maps each referenced symbol to the set of functions referring to it,
+    or the data section holding its address."""
     found = {}
     current = None
     with open(disassembly_path, encoding="utf-8", errors="replace") as lines:
@@ -111,7 +127,11 @@ def referrers(disassembly_path):
             if match:
                 current = match.group(2)
                 continue
-            match = RELOCATION_LINE.match(line)
+            match = DATA_SECTION_LINE.match(line)
+            if match:
+                current = match.group(1)
+                continue
+            match = RELOCATION_LINE.match(line) or DATA_RELOCATION_LINE.match(line)
             if match and current:
                 target = match.group(1).split("+")[0]
                 found.setdefault(target, set()).add(current)
@@ -168,6 +188,24 @@ def symbols(symbol_path):
             elif len(parts) == 3:
                 table[parts[2]] = (int(parts[0], 16), None)
     return table
+
+
+def check_guarded_names(table, problems):
+    """Every function guarded above has to be in the image under that name.
+    The dumper has no saved data, so without records.c only the rest count."""
+    names = set(ALLOWED_REFERRERS) | set().union(*ALLOWED_REFERRERS.values()) - {".data"}
+    if "records_flash_erase" in table:
+        missing = sorted(names - set(table) - LINKED_AWAY)
+        if missing:
+            problems.append(f"guarded functions not in the image (inlined or renamed?): {missing}")
+
+
+def check_stack(table, problems):
+    variables_end = table.get("_end_bss_", (None, None))[0]
+    if variables_end is None:
+        problems.append("no _end_bss_ symbol")
+    elif "records_flash_erase" in table and RAM_END - variables_end < MIN_STACK:
+        problems.append(f"only {RAM_END - variables_end} bytes left for the stack, under {MIN_STACK}")
 
 
 def check_writers(found, problems):
@@ -233,7 +271,10 @@ def main():
     problems = []
     check_writers(referrers(disassembly_path), problems)
     check_flash_driver_in_ram(*sections_and_calls(disassembly_path), problems)
-    check_layout(symbols(symbol_path), image, problems)
+    table = symbols(symbol_path)
+    check_guarded_names(table, problems)
+    check_stack(table, problems)
+    check_layout(table, image, problems)
 
     if problems:
         for problem in problems:

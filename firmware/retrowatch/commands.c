@@ -14,6 +14,7 @@
 #include "lcd.h"
 #include "maintenance.h"
 #include "messages.h"
+#include "power.h"
 #include "profile.h"
 #include "schedule.h"
 #include "screens.h"
@@ -347,6 +348,7 @@ static void send_battery_if_changed(void)
 static __attribute__((noinline)) void handle_face_begin(const u8 *data, int length)
 {
 	u8 packet[PACKET_SIZE] = {OP_FACE_BEGIN};
+	face_data_refused = 0;
 	packet[1] = length >= 5 ? face_store_begin(get32(data + 1)) : FACE_STORE_BAD_SIZE;
 	u32 erased, needed;
 	face_store_progress(&erased, &needed);
@@ -381,16 +383,18 @@ static __attribute__((noinline)) void handle_face_end(void)
 {
 	u8 packet[PACKET_SIZE] = {OP_FACE_END, face_store_finish()};
 	if (packet[1] == FACE_STORE_OK) {
-		screens_face_changed();
+		screens_show_new_face();
 	}
 	send_packet(packet);
 }
 
+// `7D`: `7D 00` once the built-in face is back, or why not.
 static __attribute__((noinline)) void handle_face_reset(void)
 {
-	face_store_forget();
-	screens_use_builtin_face();
-	u8 packet[PACKET_SIZE] = {OP_FACE_RESET};
+	u8 packet[PACKET_SIZE] = {OP_FACE_RESET, face_store_forget()};
+	if (packet[1] != FACE_STORE_BATTERY_LOW) {
+		screens_use_builtin_face();
+	}
 	send_packet(packet);
 }
 
@@ -414,16 +418,20 @@ static void handle_device_name(const u8 *data, int length)
 }
 
 // `0E 01` restarts; `0E 02` forgets the settings, the messages and the
-// history, then restarts, as the stock firmware's "clear data".
+// history, then restarts, as the stock firmware's "clear data". `8E 1`, and
+// no restart, if something couldn't be forgotten.
 static __attribute__((noinline)) void handle_restart(const u8 *data, int length)
 {
 	if (length < 2 || (data[1] != 1 && data[1] != 2)) {
 		return;
 	}
 	if (data[1] == 2) {
-		settings_clear();
-		messages_clear();
-		history_clear();
+		int settings_gone = settings_clear();
+		int messages_gone = messages_clear();
+		if (!history_clear() || !settings_gone || !messages_gone) {
+			maintenance_send_failure(OP_RESTART, 1);
+			return;
+		}
 	}
 	maintenance_request_reboot();
 }
@@ -553,7 +561,7 @@ void commands_handle(const u8 *data, int length)
 
 void commands_link_changed(int now_connected)
 {
-	if (connected && !now_connected) {
+	if (connected && !now_connected && !power_is_off()) {
 		lost_since = clock_time();
 		lost_since_set = 1;
 	}
@@ -564,6 +572,7 @@ void commands_link_changed(int now_connected)
 	battery_sent = -1;
 	if (!connected) {
 		maintenance_stop();
+		screens_camera(0);
 		live_readings = 0;
 		sending_history = 0;
 		if (streaming_heart) {

@@ -36,10 +36,13 @@ static void restart_and_replay(void)
 	settings_replay(collect);
 }
 
+// Handed over with zeros after it, as the app sends it.
 static int replayed_has(const u8 *packet, int length)
 {
+	u8 padded[20] = {0};
+	memcpy(padded, packet, length);
 	for (int i = 0; i < replayed_count; ++i) {
-		if (replayed_length[i] == length && memcmp(replayed[i], packet, length) == 0) {
+		if (replayed_length[i] == 20 && memcmp(replayed[i], padded, 20) == 0) {
 			return 1;
 		}
 	}
@@ -126,6 +129,100 @@ static void test_many_changes(void)
 	}
 }
 
+// Every kind of setting at once, each as long as the app sends it.
+static int every_setting(u8 packets[32][20])
+{
+	int count = 0;
+	memset(packets, 0, 32 * 20);
+	for (int slot = 0; slot < 5; ++slot) {
+		u8 *alarm = packets[count++];
+		memcpy(alarm, (const u8[]){0x0D, slot, 2, 23, 59, 1, 1, 1, 1, 1, 1, 1, 1}, 13);
+		u8 *label = packets[count++];
+		memset(label, 'A', 20);
+		label[0] = 0x1C;
+		label[1] = slot;
+	}
+	static const u8 kOthers[][20] = {
+		{0x02, 180, 0, 80, 0, 0x10, 0x27, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+		{0x05, 1},
+		{0x08, 8, 7, 0, 0, 9, 1, 18, 1, 1, 0x7F},
+		{0x09, 0, 0, 0, 0, 21, 1, 9, 1, 1},
+		{0x15, 1},
+		{0x1B, 1, 7, 1, 22, 1},
+		{0x1D, 0, 1, 5, 21, 25, 12, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+		{0x21, 1, 22, 1, 7, 1},
+		{0x27, 0, 1, 137, 1, 138, 1, 139, 1, 140, 1, 141, 1, 142, 1, 143, 1, 144, 1},
+		{0x2A, 1, 10},
+		{0x2C, 0x1D, 0, 'R', 'E', 'T', 'R', 'O', 'W', 'A', 'T', 'C', 'H', '1', '2', '3'},
+		{0x31, 1, 1, 137, 1, 138, 1, 139, 1, 140, 1, 141, 1},
+		{0x70, 4, 0, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 3, 1, 1, 1},
+		{0x7E, 1, 0xFF, 3},
+	};
+	for (unsigned i = 0; i < sizeof kOthers / sizeof kOthers[0]; ++i) {
+		memcpy(packets[count++], kOthers[i], 20);
+	}
+	return count;
+}
+
+static void test_every_kind_fits(void)
+{
+	flash_sim_erase_all();
+	settings_init();
+	u8 packets[32][20];
+	int count = every_setting(packets);
+	for (int i = 0; i < count; ++i) {
+		settings_remember(packets[i], 20);
+	}
+	const u8 second_name[20] = {0x2C, 0x1D, 1, 'X'};
+	settings_remember(second_name, 20);
+	restart_and_replay();
+	check(replayed_count == 24 && count == 24, "all 24 kinds are kept at once");
+	for (int i = 0; i < count; ++i) {
+		check(replayed_has(packets[i], 20), "each as it was sent");
+	}
+	u8 found[SETTINGS_MAX_PACKET];
+	check(settings_find(0x1C, 4, found) && memcmp(found, packets[9], 20) == 0, "the last label is there");
+}
+
+// The power goes at every write of a change: the setting is the old one or
+// the new one, and all the others are as they were.
+static void test_power_cuts(void)
+{
+	static u8 before[FLASH_SIM_SIZE];
+	u8 packets[32][20];
+	int count = every_setting(packets);
+	const u8 old_time[20] = {0x2A, 1, 10};
+	const u8 new_time[20] = {0x2A, 1, 25};
+	flash_sim_erase_all();
+	settings_init();
+	for (int i = 0; i < count; ++i) {
+		settings_remember(packets[i], 20);
+	}
+	int settled = 0;
+	for (int start = 0; start < 20; ++start) {  // so some change starts a sector
+		memcpy(before, flash_sim, sizeof before);
+		for (int cut = 1; cut < 60; ++cut) {
+			memcpy(flash_sim, before, sizeof before);
+			settings_init();
+			flash_sim_cut_at(cut);
+			settings_remember(new_time, 20);
+			flash_sim_power_on();
+			restart_and_replay();
+			int ok = replayed_count == 24 && (replayed_has(old_time, 20) || replayed_has(new_time, 20));
+			for (int i = 0; i < count; ++i) {
+				ok = ok && (packets[i][0] == 0x2A || replayed_has(packets[i], 20));
+			}
+			check(ok, "a power cut while saving loses nothing");
+			settings_remember(new_time, 20);
+			restart_and_replay();
+			settled += replayed_has(new_time, 20);
+		}
+		settings_remember(start % 2 ? old_time : new_time, 20);
+		settings_remember(old_time, 20);
+	}
+	check(settled == 20 * 59, "and the change can be made again");
+}
+
 static void test_clear(void)
 {
 	flash_sim_erase_all();
@@ -142,6 +239,8 @@ int main(void)
 	test_kept_and_replaced();
 	test_unchanged_writes_nothing();
 	test_many_changes();
+	test_every_kind_fits();
+	test_power_cuts();
 	test_clear();
 	if (failures) {
 		printf("test_settings: %d failures\n", failures);

@@ -3,6 +3,9 @@ package io.github.pegacha.retrowatch.ui
 import android.app.Application
 import android.net.Uri
 import android.util.Log
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.pegacha.retrowatch.RetroWatchApplication
@@ -102,6 +105,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             rejectCalls = CallRejecter.canReject(context),
         )
         healthConnectExport.refresh()
+        watchManager.refreshActivity()  // the watch only sends its steps when asked
         if (_permissions.value.allGranted && watchStatus.value.savedAddress != null) {
             WatchService.start(context)
         }
@@ -141,7 +145,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun syncHistory() = historySync.syncNow()
 
-    fun saveWatchSettings(settings: WatchSettings) = settingsSync.save(settings)
+    /** The watch settings being edited, until they're saved or undone; null when nothing differs. */
+    var settingsDraft: WatchSettings? by mutableStateOf(null)
+        private set
+
+    init {
+        // Settings can change by themselves: an alarm that rings once is off after it. What the
+        // user hasn't touched follows.
+        viewModelScope.launch {
+            var before = watchSettings.value
+            watchSettings.collect { saved ->
+                settingsDraft?.let { draft ->
+                    val alarms = draft.alarms.mapIndexed { i, alarm -> if (alarm == before.alarms[i]) saved.alarms[i] else alarm }
+                    editSettings(draft.copy(alarms = alarms, alarmsSetAt = saved.alarmsSetAt))
+                }
+                before = saved
+            }
+        }
+    }
+
+    fun editSettings(edited: WatchSettings) {
+        settingsDraft = edited.takeIf { it != watchSettings.value }
+    }
+
+    /** Saves the edited settings, except the face: that has a button of its own. */
+    fun saveSettings() {
+        val draft = settingsDraft ?: return
+        settingsSync.save(draft.withFaceOf(watchSettings.value))
+        editSettings(watchSettings.value.withFaceOf(draft))
+    }
+
+    fun undoSettings() {
+        val draft = settingsDraft ?: return
+        editSettings(watchSettings.value.withFaceOf(draft))
+    }
 
     fun startMeasurement() = liveMeasurement.start()
 
@@ -184,34 +221,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** A face being sent to the watch, or how the last one went. */
     val faceSend: StateFlow<FaceSendState> = _faceSend.asStateFlow()
 
-    /** Builds the face from [design] and sends it; the watch draws it once all of it is there. */
-    fun sendFace(design: FaceDesign) {
+    /**
+     * Puts the face being edited on the watch, and saves it once it's there. The watch ignores
+     * colours while a face the app sent is drawn, so the original goes back before its colours.
+     */
+    fun putFaceOnWatch() {
         if (_faceSend.value.sending) return
+        val chosen = settingsDraft ?: watchSettings.value
         viewModelScope.launch {
             _faceSend.value = FaceSendState(sending = true)
-            val face = withContext(Dispatchers.Default) { FaceTemplates(AndroidGlyphs).build(design).bytes }
-            val problem = watchManager.sendFace(face) { percent -> _faceSend.update { it.copy(percent = percent) } }
-            _faceSend.value = FaceSendState(message = if (problem == null) "On the watch now." else "Not sent: $problem.")
+            val problem = when {
+                !chosen.originalFace -> sendFace(chosen.faceDesign)
+                watchStatus.value.takesFaces -> watchManager.useBuiltInFace()
+                else -> null  // it has no other face
+            }
+            if (problem == null) {
+                settingsSync.save(watchSettings.value.withFaceOf(chosen))
+                settingsDraft?.let { editSettings(it.copy(alarmsSetAt = watchSettings.value.alarmsSetAt)) }
+            }
+            _faceSend.value = FaceSendState(message = if (problem == null) "On the watch now." else "Not changed: $problem.")
         }
     }
 
-    /**
-     * Puts the watch's own face back, in the colours of [settings], which are saved. The watch
-     * ignores colours while a face the app sent is drawn, so the face goes back first.
-     */
-    fun putOriginalFace(settings: WatchSettings, takesFaces: Boolean) {
-        if (_faceSend.value.sending) return
-        viewModelScope.launch {
-            val done = !takesFaces || watchManager.useBuiltInFace()
-            settingsSync.save(settings)
-            _faceSend.value = FaceSendState(message = if (done) "On the watch now." else "The watch didn't answer.")
-        }
-    }
-
-    /** Saves [settings] and sends the face they describe. */
-    fun putTemplateFace(settings: WatchSettings) {
-        settingsSync.save(settings)
-        sendFace(settings.faceDesign)
+    private suspend fun sendFace(design: FaceDesign): String? {
+        val face = withContext(Dispatchers.Default) { FaceTemplates(AndroidGlyphs).build(design).bytes }
+        return watchManager.sendFace(face) { percent -> _faceSend.update { it.copy(percent = percent) } }
     }
 
     fun restartWatch() = watchManager.restartWatch()

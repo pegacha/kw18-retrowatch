@@ -124,6 +124,16 @@ static void load(const char *path, u8 *buffer, u32 size, u32 *actual)
 	fclose(file);
 }
 
+// What a stored face can look like: a retired image at every 64 KB step past
+// the banks, which the search up to RetroWatch 32 took for one.
+static void plant_lookalikes(u8 *state)
+{
+	for (u32 step = 0x40000; step < FLASH_BYTES; step += 0x10000) {
+		memset(state + step, 0, 0x1C);
+		state[step + 0x19] = 0x40;
+	}
+}
+
 // ---------------------------------------------------------------------------
 // The boot ROM and the checks.
 
@@ -212,7 +222,14 @@ static void check_bootable(void)
 	if (!rom_bank(&bank)) {
 		fail("nothing would boot");
 	}
-	if (memcmp(flash + bank + 8, "KNLT", 4) != 0 || bank_image(bank) == NO_IMAGE) {
+	// Zeroing the marker can be cut with the flag byte still whole and the
+	// rest partly gone; the ROM goes by the flag.
+	for (int i = 1; i < 4; ++i) {
+		if (flash[bank + 8 + i] & ~"KNLT"[i]) {
+			fail("the ROM would start an image with a foreign marker");
+		}
+	}
+	if (bank_image(bank) == NO_IMAGE) {
 		fail("the ROM would start an incomplete image");
 	}
 }
@@ -244,18 +261,17 @@ static void program_page(unsigned long addr, unsigned long len, unsigned char *b
 	}
 	touched(addr);
 	++operations;
-	unsigned long done = len;
 	if (operations == cut_at) {
-		done = next_random() % (len + 1);
-	}
-	for (unsigned long i = 0; i < done; ++i) {
-		flash[addr + i] &= buf[i];
-	}
-	if (operations == cut_at) {
-		if (done < len) {
-			flash[addr + done] &= buf[done] | (u8)next_random();
+		// In no particular order: each byte done, half done or untouched.
+		for (unsigned long i = 0; i < len; ++i) {
+			unsigned kind = next_random() % 3;
+			u8 undone = kind == 0 ? 0x00 : kind == 1 ? 0xFF : (u8)next_random();
+			flash[addr + i] &= buf[i] | undone;
 		}
 		lose_power();
+	}
+	for (unsigned long i = 0; i < len; ++i) {
+		flash[addr + i] &= buf[i];
 	}
 	check_bootable();
 }
@@ -315,39 +331,6 @@ static void sdk_update(u32 target, enum image_id id)
 
 static int rescuing;  // RetroWatch (the stuck image) may start in rescue mode
 
-// The SDK's update in a stuck image's rescue mode, with nothing aimed: its
-// own default, bank 0, as the image runs from the second bank. otaWrite()
-// writes each 16-byte packet with no erase first and reads it back; on a
-// mismatch it erases what it wrote, from the last sector down to the first,
-// and restarts. Modelled a page at a time (a cut leaves the same partial
-// state either way), checked packet by packet. Returns whether the image
-// went in whole.
-static int sdk_rescue(enum image_id id)
-{
-	u32 padded = (image_size[id] + 15) & ~15u;
-	for (u32 offset = 0; offset < padded; offset += 0x100) {
-		u8 page[0x100];
-		u32 length = padded - offset < 0x100 ? padded - offset : 0x100;
-		memset(page, 0xFF, sizeof page);
-		memcpy(page, images[id] + offset, image_size[id] - offset < length ? image_size[id] - offset : length);
-		if (offset == 0) {
-			page[8] = 0xFF;
-		}
-		program_page(offset, length, page);
-		if (memcmp(flash + offset, page, length) != 0) {
-			for (long sector = offset & ~0xFFFul; sector >= 0; sector -= 0x1000) {
-				flash_erase_sector(sector);
-			}
-			return 0;
-		}
-	}
-	u8 flag = 0x4B;
-	program_page(8, 1, &flag);
-	u8 zeros[4] = {0, 0, 0, 0};
-	program_page(booted_bank + 8, 4, zeros);
-	return 1;
-}
-
 // The update gate's steps: release the other bank, erase it, then the SDK.
 static void update(enum image_id id)
 {
@@ -363,6 +346,9 @@ static void update(enum image_id id)
 	sdk_update(target, id);
 }
 
+// From 33 on, a stuck image prepares its other bank the same way, so its
+// rescue is an update. Before that the SDK wrote with no erase first, so a
+// rescue only ever went into a bank that happened to be blank.
 static int boot(enum action action, enum image_id update_with)
 {
 	u32 bank;
@@ -377,6 +363,7 @@ static int boot(enum action action, enum image_id update_with)
 	running = id;
 	erasable_count = 0;  // a fresh boot: the statics start over
 	bank_released = 0;
+	own_sector_copied = 0;
 	restore_stock_firmware(&report);
 	++runs;
 	if (report.state == RESTORE_FAILED && !(rescuing && id == RW)) {
@@ -401,7 +388,7 @@ static int boot(enum action action, enum image_id update_with)
 		if (report.state != RESTORE_FAILED || report.banks_known) {
 			fail("not in rescue mode with its banks unknown");
 		}
-		sdk_rescue(update_with);
+		update(update_with);
 		break;
 	case NOTHING:
 		break;
@@ -542,7 +529,7 @@ static int settle_rescue(long cut, int want_kept)
 			if (report.banks_known) {
 				fail("stuck, and the update gate stays shut");
 			}
-			sdk_rescue(RW_NEXT);
+			update(RW_NEXT);
 			continue;
 		}
 		if (id == RW_NEXT && report.state == RESTORE_KEPT && operations == before) {
@@ -678,6 +665,7 @@ static int update_from_watch(char **paths)
 	if (size != FLASH_BYTES) {
 		fail("the watch's flash isn't 512 KB");
 	}
+	plant_lookalikes(written);
 	// The packed image gives the layout; the watch's copy carries the identity
 	// the app wrote in, so the bytes come from the flash. The next image is
 	// the one given; when it's the same file sent again, one code byte
@@ -757,6 +745,7 @@ int main(int argc, char **argv)
 	if (size != FLASH_BYTES) {
 		fail("the target flash isn't 512 KB");
 	}
+	plant_lookalikes(written);
 	load(argv[2], images[RW], BANK_ROOM, &image_size[RW]);
 	find_layout(RW);
 	static u8 original[FLASH_BYTES];

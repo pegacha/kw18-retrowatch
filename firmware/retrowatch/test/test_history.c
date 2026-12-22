@@ -26,6 +26,7 @@ static void check(int ok, const char *what)
 static u32 now;
 static u32 steps;
 static u32 movement;
+static int worn = 1;
 
 static void restart(void)
 {
@@ -40,7 +41,7 @@ static void run_minutes(int minutes, u32 steps_each, u32 movement_each)
 		steps += steps_each;
 		movement += movement_each;
 		now += MINUTE;
-		history_poll(1, now, steps, movement);
+		history_poll(1, now, steps, movement, worn);
 	}
 }
 
@@ -67,7 +68,7 @@ static void test_before_the_clock(void)
 	flash_sim_erase_all();
 	restart();
 	steps = 42;
-	history_poll(0, 0, steps, 0);
+	history_poll(0, 0, steps, 0, 1);
 	check(history_steps_today() == 42, "before the clock is set, today's steps are the count");
 	check(history_days_with_data() == 0, "no history before the clock is set");
 }
@@ -77,7 +78,7 @@ static void test_slots_and_restart(void)
 	flash_sim_erase_all();
 	restart();
 	now = START + 10 * 3600;         // 10:00, outside the sleep window
-	history_poll(1, now, 0, 0);
+	history_poll(1, now, 0, 0, 1);
 	run_minutes(15, 10, 1000);       // 10:00-10:15: 150 steps
 	run_minutes(15, 0, 0);           // 10:15-10:30: none
 	run_minutes(15, 20, 1000);       // 10:30-10:45: 300 steps
@@ -97,7 +98,7 @@ static void test_slots_and_restart(void)
 
 	// A restart: the slot under way is lost, the written ones come back.
 	restart();
-	history_poll(1, now, 0, 0);
+	history_poll(1, now, 0, 0, 1);
 	check(history_steps_today() == 450, "after a restart, today's written slots come back");
 	run_minutes(10, 3, 1000);
 	check(history_steps_today() == 480, "and counting goes on from there");
@@ -108,7 +109,7 @@ static void test_days(void)
 	flash_sim_erase_all();
 	restart();
 	now = START + 12 * 3600;
-	history_poll(1, now, 0, 0);
+	history_poll(1, now, 0, 0, 1);
 	for (int day = 0; day < 20; ++day) {
 		run_minutes(20, 5, 1000);          // some steps at noon
 		run_minutes(24 * 60 - 20, 0, 1000); // to the same time the next day
@@ -149,7 +150,7 @@ static void test_sleep(void)
 	flash_sim_erase_all();
 	restart();
 	now = START + 20 * 3600;                 // 20:00
-	history_poll(1, now, 0, 0);
+	history_poll(1, now, 0, 0, 1);
 	run_minutes(60, 0, 0);                   // 20:00-21:00, outside the window
 	sleep_summary_t night;
 	history_last_night(&night);
@@ -183,7 +184,7 @@ static void test_heart_rate(void)
 	flash_sim_erase_all();
 	restart();
 	now = START + 14 * 3600;
-	history_poll(1, now, 0, 0);
+	history_poll(1, now, 0, 0, 1);
 	run_minutes(3, 0, 1000);
 	history_note_heart_rate(72);
 	run_minutes(13, 0, 1000);
@@ -192,12 +193,71 @@ static void test_heart_rate(void)
 	check(packets[0][16] == 72, "a measured heart rate goes into its slot");
 }
 
+static void test_not_worn(void)
+{
+	flash_sim_erase_all();
+	restart();
+	now = START + 22 * 3600;
+	history_poll(1, now, 0, 0, 1);
+	worn = 0;
+	run_minutes(240, 0, 0);
+	worn = 1;
+	sleep_summary_t night;
+	history_last_night(&night);
+	check(night.total == 0, "lying on the charger isn't sleep");
+	run_minutes(5, 0, 0);
+	history_last_night(&night);
+	check(night.total == 5 && night.deep == 0, "sleep starts light once it's worn again");
+}
+
+static void test_wrong_dates(void)
+{
+	flash_sim_erase_all();
+	restart();
+	now = START + 10 * 3600;
+	history_poll(1, now, 0, 0, 1);
+	run_minutes(30, 10, 1000);                 // 300 steps
+	u32 right = now;
+	now = START + 900 * DAY + 10 * 3600;       // a date far off, for an hour
+	run_minutes(60, 1, 1000);
+	now = right;
+	run_minutes(30, 10, 1000);                 // the right one again
+	// 300, one in the minute of the first change, then 29 minutes: the minute
+	// of the second went to the wrong date.
+	check(history_steps_today() == 591, "back from a wrong date, today's steps are back");
+	restart();
+	history_poll(1, now, 0, 0, 1);
+	check(history_steps_today() == 591, "and what came after it was saved");
+	now += DAY;
+	history_poll(1, now, 0, 0, 1);
+	run_minutes(30, 10, 1000);
+	restart();
+	history_poll(1, now, 0, 0, 1);
+	check(history_steps_today() == 300, "as are the days after");
+	check((history_days_with_data() & 3) == 3, "both days are listed");
+}
+
+static void test_clock_put_back(void)
+{
+	flash_sim_erase_all();
+	restart();
+	now = START + 12 * 3600;
+	history_poll(1, now, 0, 0, 1);
+	run_minutes(60, 10, 1000);
+	now -= 3600;                               // an hour back: those slots are written
+	run_minutes(75, 10, 1000);
+	check(history_steps_today() == 1350, "an hour lived twice counts twice");
+	restart();
+	history_poll(1, now, 0, 0, 1);
+	check(history_steps_today() == 1350, "and none of it is lost at a restart");
+}
+
 static void test_clear(void)
 {
 	flash_sim_erase_all();
 	restart();
 	now = START;
-	history_poll(1, now, 0, 0);
+	history_poll(1, now, 0, 0, 1);
 	run_minutes(40, 10, 1000);
 	check(history_clear(), "history clears");
 	check(history_steps_today() == 0, "nothing today after clearing");
@@ -212,6 +272,9 @@ int main(void)
 	test_days();
 	test_sleep();
 	test_heart_rate();
+	test_not_worn();
+	test_wrong_dates();
+	test_clock_put_back();
 	test_clear();
 	if (failures) {
 		printf("test_history: %d failures\n", failures);

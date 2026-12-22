@@ -231,13 +231,17 @@ static void set_up(u32 stock_at, u32 dumper_at)
 
 	fill_random(flash, FLASH_BYTES);  // fonts, settings: must never change
 	if (zeroed_data) {
-		// As on the KW18 at 0x30000 and 0x50000: zeros pass the marker
-		// test, and the size word wraps a 32-bit end address around.
+		// As on the KW18 at 0x30000 and 0x50000: zeros pass for a zeroed
+		// marker, and the size word wraps a 32-bit end address around.
 		for (u32 bank = 0x50000; bank <= 0x60000; bank += 0x10000) {
 			memset(flash + bank, 0, 0x19);
 			memset(flash + bank + 0x19, 0xFF, 7);
 		}
 	}
+
+	// And as a stored face can look: a retired image, to the byte.
+	memset(flash + 0x40000, 0, 0x1C);
+	flash[0x40000 + 0x19] = 0x40;
 
 	fill_random(stock_image, STOCK_SIZE);
 	memcpy(stock_image + 8, "KNLT", 4);
@@ -273,6 +277,7 @@ static restore_report_t boot_dumper(void)
 	restore_report_t report;
 	memset(&report, 0, sizeof report);
 	erasable_count = 0;  // a fresh boot: the statics start over
+	own_sector_copied = 0;
 	if (setjmp(power_lost) == 0) {
 		restore_stock_firmware(&report);
 	} else {

@@ -7,7 +7,7 @@
 enum input_event {
 	INPUT_NONE = 0,
 	INPUT_PRESS,         // button released within INPUT_HOLD_MS
-	INPUT_HOLD,          // button still down after INPUT_HOLD_MS; nothing acts on it, but its release isn't a press
+	INPUT_HOLD,          // button still down after INPUT_HOLD_MS; its release isn't a press
 	INPUT_RESTART_HOLD,  // button still down after INPUT_RESTART_MS
 	INPUT_TOUCH,         // the touch key was touched
 	INPUT_CHARGER,       // put on or taken off the charger

@@ -55,6 +55,8 @@ all: $(BUILD_DIR)/$(TARGET).bin
 # Static safety checks: who can write flash, and the image layout.
 check: $(BUILD_DIR)/$(TARGET).bin
 	$(TC32_HOME)/bin/tc32-elf-objdump -dr $(BUILD_DIR)/$(TARGET).elf > $(BUILD_DIR)/$(TARGET).dis
+	$(TC32_HOME)/bin/tc32-elf-objdump -r $(BUILD_DIR)/$(TARGET).elf | \
+		awk '/^RELOCATION RECORDS/ { data = !/\.(text|ram_code|vectors)\]/ } data' >> $(BUILD_DIR)/$(TARGET).dis
 	$(TC32_HOME)/bin/tc32-elf-nm -S -n $(BUILD_DIR)/$(TARGET).elf > $(BUILD_DIR)/$(TARGET).sym
 	python3 $(COMMON)/check_image.py $(BUILD_DIR)/$(TARGET).dis $(BUILD_DIR)/$(TARGET).sym $<
 
@@ -64,34 +66,80 @@ check: $(BUILD_DIR)/$(TARGET).bin
 HOST_CC = gcc -std=gnu99 -O2 -Wall -Wextra -Wno-unused-parameter -I test/shim -I .
 # Faces come from outside: their checker and renderer run under the sanitizers.
 SANITIZE = -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
+# No address sanitizer there: it doesn't follow the test's own stacks.
+SANITIZE_WATCH = -O1 -g -fsanitize=undefined -fno-sanitize-recover=all
 
-test:
+# Each is a target of its own, so `make -j6 test` runs them side by side.
+TESTS = test-face test-face-store test-pedometer test-power test-schedule test-raise test-heart-rate \
+	test-records test-settings test-history test-messages test-stopwatch test-watch
+
+test: $(TESTS)
 	$(MAKE) -C $(COMMON) test
-	@mkdir -p $(BUILD_DIR)
+
+$(TESTS): | $(BUILD_DIR)
+
+$(BUILD_DIR):
+	@mkdir -p $@
+
+test-face:
 	$(HOST_CC) $(SANITIZE) -o $(BUILD_DIR)/test_face test/test_face.c face.c face_builtin.c
 	$(BUILD_DIR)/test_face
-	$(HOST_CC) -o $(BUILD_DIR)/test_pedometer test/test_pedometer.c pedometer.c -lm
-	$(BUILD_DIR)/test_pedometer
-	$(HOST_CC) -I $(COMMON) -o $(BUILD_DIR)/test_power test/test_power.c power.c
-	$(BUILD_DIR)/test_power
-	$(HOST_CC) -o $(BUILD_DIR)/test_schedule test/test_schedule.c schedule.c settings.c records.c test/flash_sim.c
-	$(BUILD_DIR)/test_schedule
-	$(HOST_CC) -o $(BUILD_DIR)/test_raise test/test_raise.c raise.c
-	$(BUILD_DIR)/test_raise
-	$(HOST_CC) -o $(BUILD_DIR)/test_heart_rate test/test_heart_rate.c heart_rate.c -lm
-	$(BUILD_DIR)/test_heart_rate
-	$(HOST_CC) -o $(BUILD_DIR)/test_records test/test_records.c records.c
-	$(BUILD_DIR)/test_records
-	$(HOST_CC) -o $(BUILD_DIR)/test_settings test/test_settings.c test/flash_sim.c settings.c records.c
-	$(BUILD_DIR)/test_settings
-	$(HOST_CC) -o $(BUILD_DIR)/test_history test/test_history.c test/flash_sim.c history.c profile.c records.c
-	$(BUILD_DIR)/test_history
-	$(HOST_CC) -o $(BUILD_DIR)/test_messages test/test_messages.c test/flash_sim.c messages.c records.c
-	$(BUILD_DIR)/test_messages
-	$(HOST_CC) -o $(BUILD_DIR)/test_stopwatch test/test_stopwatch.c stopwatch.c
-	$(BUILD_DIR)/test_stopwatch
+
+test-face-store:
 	$(HOST_CC) $(SANITIZE) -o $(BUILD_DIR)/test_face_store test/test_face_store.c test/flash_sim.c face_store.c face.c face_builtin.c
 	$(BUILD_DIR)/test_face_store
+
+test-pedometer:
+	$(HOST_CC) -o $(BUILD_DIR)/test_pedometer test/test_pedometer.c pedometer.c -lm
+	$(BUILD_DIR)/test_pedometer
+
+test-power:
+	$(HOST_CC) -I $(COMMON) -o $(BUILD_DIR)/test_power test/test_power.c power.c
+	$(BUILD_DIR)/test_power
+
+test-schedule:
+	$(HOST_CC) -o $(BUILD_DIR)/test_schedule test/test_schedule.c schedule.c settings.c records.c test/flash_sim.c
+	$(BUILD_DIR)/test_schedule
+
+test-raise:
+	$(HOST_CC) -o $(BUILD_DIR)/test_raise test/test_raise.c raise.c -lm
+	$(BUILD_DIR)/test_raise
+
+test-heart-rate:
+	$(HOST_CC) -o $(BUILD_DIR)/test_heart_rate test/test_heart_rate.c heart_rate.c -lm
+	$(BUILD_DIR)/test_heart_rate
+
+test-records:
+	$(HOST_CC) -o $(BUILD_DIR)/test_records test/test_records.c records.c
+	$(BUILD_DIR)/test_records
+
+test-settings:
+	$(HOST_CC) -o $(BUILD_DIR)/test_settings test/test_settings.c test/flash_sim.c settings.c records.c
+	$(BUILD_DIR)/test_settings
+
+test-history:
+	$(HOST_CC) -o $(BUILD_DIR)/test_history test/test_history.c test/flash_sim.c history.c profile.c records.c
+	$(BUILD_DIR)/test_history
+
+test-messages:
+	$(HOST_CC) -o $(BUILD_DIR)/test_messages test/test_messages.c test/flash_sim.c messages.c records.c
+	$(BUILD_DIR)/test_messages
+
+test-stopwatch:
+	$(HOST_CC) -o $(BUILD_DIR)/test_stopwatch test/test_stopwatch.c stopwatch.c
+	$(BUILD_DIR)/test_stopwatch
+
+# The whole firmware, with the hardware, the Bluetooth stack and restore.c
+# simulated: every module but those.
+WATCH_SRC = battery.c commands.c face.c face_builtin.c face_store.c font.c history.c inputs.c messages.c \
+	motor.c power.c profile.c records.c schedule.c screens.c settings.c stopwatch.c wall_clock.c weather.c \
+	$(COMMON)/maintenance.c $(COMMON)/update_gate.c $(COMMON)/update_progress.c
+
+test-watch:
+	$(HOST_CC) $(SANITIZE_WATCH) -I $(COMMON) -Dmain=firmware_main -c -o $(BUILD_DIR)/test_watch_main.o main.c
+	$(HOST_CC) $(SANITIZE_WATCH) -I $(COMMON) -o $(BUILD_DIR)/test_watch test/test_watch.c \
+		$(BUILD_DIR)/test_watch_main.o test/flash_sim.c $(WATCH_SRC)
+	$(BUILD_DIR)/test_watch
 
 $(BUILD_DIR)/$(TARGET).bin: $(BUILD_DIR)/$(TARGET).elf
 	$(CP) -O binary $< $@
@@ -120,4 +168,4 @@ clean:
 
 -include $(OBJS:.o=.d)
 
-.PHONY: all check test clean
+.PHONY: all check test $(TESTS) clean

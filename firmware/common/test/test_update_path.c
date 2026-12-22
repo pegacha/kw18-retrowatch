@@ -57,6 +57,7 @@ static u32 image_size[IMAGE_COUNT];
 static u32 booted_bank;
 static long operations;
 static long cut_at;
+static long stuck_program = -1;  // an address whose program silently does nothing
 static jmp_buf power_lost;
 static unsigned random_state = 777;
 static const char *scenario;
@@ -151,13 +152,51 @@ static int complete_image(u32 bank)
 	return NO_IMAGE;
 }
 
+// What complete_image() found in each bank, kept until something writes
+// there: checking after every write is otherwise most of the test's time.
+static int known_image[2];
+static int image_known[2];
+
+static void touched(u32 address)
+{
+	if (address >= BANK_A && address < BANK_A + BANK_ROOM) {
+		image_known[0] = 0;
+	} else if (address >= BANK_B && address < BANK_B + BANK_ROOM) {
+		image_known[1] = 0;
+	}
+}
+
+static int bank_image(u32 bank)
+{
+	int i = bank == BANK_A ? 0 : 1;
+	if (!image_known[i]) {
+		known_image[i] = complete_image(bank);
+		image_known[i] = 1;
+	}
+	return known_image[i];
+}
+
+// The flash as `state`, all of it.
+static void set_flash(const u8 *state)
+{
+	memcpy(flash, state, FLASH_BYTES);
+	image_known[0] = image_known[1] = 0;
+}
+
 static void check_bootable(void)
 {
 	u32 bank;
 	if (!rom_bank(&bank)) {
 		fail("nothing would boot");
 	}
-	if (memcmp(flash + bank + 8, "KNLT", 4) != 0 || complete_image(bank) == NO_IMAGE) {
+	// Zeroing the marker can be cut with the flag byte still whole and the
+	// rest partly gone; the ROM goes by the flag.
+	for (int i = 1; i < 4; ++i) {
+		if (flash[bank + 8 + i] & ~"KNLT"[i]) {
+			fail("the ROM would start an image with a foreign marker");
+		}
+	}
+	if (bank_image(bank) == NO_IMAGE) {
 		fail("the ROM would start an incomplete image");
 	}
 }
@@ -187,19 +226,21 @@ static void program_page(unsigned long addr, unsigned long len, unsigned char *b
 	if ((addr & 0xFF) + len > 0x100) {
 		fail("a program crossed a page boundary");
 	}
+	touched(addr);
 	++operations;
-	unsigned long done = len;
 	if (operations == cut_at) {
-		done = next_random() % (len + 1);
-	}
-	for (unsigned long i = 0; i < done; ++i) {
-		flash[addr + i] &= buf[i];
-	}
-	if (operations == cut_at) {
-		if (done < len) {
-			flash[addr + done] &= buf[done] | (u8)next_random();
+		// In no particular order: each byte done, half done or untouched.
+		for (unsigned long i = 0; i < len; ++i) {
+			unsigned kind = next_random() % 3;
+			u8 undone = kind == 0 ? 0x00 : kind == 1 ? 0xFF : (u8)next_random();
+			flash[addr + i] &= buf[i] | undone;
 		}
 		lose_power();
+	}
+	for (unsigned long i = 0; i < len; ++i) {
+		if ((long)(addr + i) != stuck_program) {
+			flash[addr + i] &= buf[i];
+		}
 	}
 	check_bootable();
 }
@@ -215,6 +256,7 @@ void flash_page_program(unsigned long addr, unsigned long len, unsigned char *bu
 void flash_erase_sector(unsigned long addr)
 {
 	u32 sector = addr & ~0xFFFul;
+	touched(sector);
 	++operations;
 	if (operations == cut_at) {
 		for (u32 i = 0; i < 0x1000; ++i) {
@@ -280,12 +322,13 @@ static int boot(enum action action, enum image_id update_with)
 	if (!rom_bank(&bank)) {
 		fail("nothing boots");
 	}
-	int id = complete_image(bank);
+	int id = bank_image(bank);
 	if (id == STOCK) {
 		return STOCK;
 	}
 	booted_bank = bank;
 	erasable_count = 0;  // a fresh boot: the statics start over
+	own_sector_copied = 0;
 	bank_released = 0;
 	restore_stock_firmware(&report);
 	++runs;
@@ -359,6 +402,16 @@ static void make_image(enum image_id id, u32 size)
 	}
 }
 
+// What a stored face can look like: a retired image at every 64 KB step past
+// the banks, which the search up to RetroWatch 32 took for one.
+static void plant_lookalikes(u8 *state)
+{
+	for (u32 step = 0x40000; step < FLASH_BYTES; step += 0x10000) {
+		memset(state + step, 0, 0x1C);
+		state[step + 0x19] = 0x40;
+	}
+}
+
 // The watch as the stock firmware leaves it after sending RetroWatch 1: the
 // stock image in bank 0 with its marker zeroed, RetroWatch 1 in bank B.
 static void set_up(void)
@@ -366,6 +419,7 @@ static void set_up(void)
 	for (u32 i = 0; i < FLASH_BYTES; ++i) {
 		flash[i] = next_random();  // fonts, settings: must never change
 	}
+	plant_lookalikes(flash);
 	memset(flash + BANK_B, 0xFF, BANK_ROOM);
 	memcpy(flash + BANK_A, images[STOCK], STOCK_SIZE);
 	memset(flash + BANK_A + 8, 0, 4);
@@ -387,7 +441,7 @@ static void run_phase(const phase_t *phase, const u8 *start)
 {
 	scenario = phase->name;
 
-	memcpy(flash, start, FLASH_BYTES);
+	set_flash(start);
 	long first = operations;
 	cut_at = 0;
 	if (setjmp(power_lost) != 0) {
@@ -404,7 +458,7 @@ static void run_phase(const phase_t *phase, const u8 *start)
 	long recovery = 0;
 	for (long cut = 1; cut <= total; ++cut) {
 		for (long second = 0; second <= recovery + 1; ++second) {
-			memcpy(flash, start, FLASH_BYTES);
+			set_flash(start);
 			cut_at = operations + cut;
 			if (setjmp(power_lost) == 0) {
 				boot(phase->action, phase->update_with);
@@ -430,7 +484,7 @@ static void run_phase(const phase_t *phase, const u8 *start)
 // Runs a phase without cuts and keeps the flash it leaves.
 static void advance(const phase_t *phase, u8 *state)
 {
-	memcpy(flash, state, FLASH_BYTES);
+	set_flash(state);
 	cut_at = 0;
 	scenario = phase->name;
 	if (setjmp(power_lost) != 0) {
@@ -438,6 +492,90 @@ static void advance(const phase_t *phase, u8 *state)
 	}
 	boot(phase->action, phase->update_with);
 	memcpy(state, flash, FLASH_BYTES);
+}
+
+// A Keep that fails on a write that won't take, then tried again: the first
+// try has already erased this image's own first sector, so the second must
+// work from the copy, not copy the damaged sector over it.
+static void test_keep_again(const u8 *on_trial, enum image_id id, enum image_id previous)
+{
+	scenario = "a keep that failed, tried again";
+	set_flash(on_trial);
+	cut_at = 0;
+	if (setjmp(power_lost) != 0) {
+		fail("power lost without a cut");
+	}
+	if (boot(NOTHING, NO_IMAGE) != (int)id) {
+		fail("the image on trial didn't start");
+	}
+	stuck_program = booted_bank + 0x345;
+	if (restore_keep(&report) != RESTORE_ERR_OWN_SECTOR_FAILED
+	    || restore_keep(&report) != RESTORE_ERR_OWN_SECTOR_FAILED) {
+		fail("a keep that couldn't write said it worked");
+	}
+	u32 bank;
+	if (!rom_bank(&bank) || bank_image(bank) != (int)previous) {
+		fail("after a failed keep, a restart must go back");
+	}
+	stuck_program = -1;
+	if (restore_keep(&report) != RESTORE_OK || settle(0) != (int)id) {
+		fail("the keep didn't work once the flash did");
+	}
+	check_outside_banks();
+	printf("ok   %-52s from bank %05X\n", scenario, booted_bank);
+}
+
+// The rescue: an image whose restore failed with an old image still in the
+// other bank. The gate erases that bank, then the update goes in as usual.
+// This image has to start again after any cut.
+static void run_rescue(const u8 *on_trial, enum image_id stuck, enum image_id sent)
+{
+	static u8 start[FLASH_BYTES];
+	scenario = "the rescue, over an old image";
+	memcpy(start, on_trial, FLASH_BYTES);
+	u32 bank;
+	set_flash(start);
+	if (!rom_bank(&bank) || bank_image(bank) != (int)stuck) {
+		fail("the wrong image would start");
+	}
+	u32 other = bank == 0 ? BANK_B : BANK_A;
+	memset(start + other + 8, 0x12, 4);  // a marker nothing explains
+	start[other + 0x2345] ^= 0xFF;       // and an image that must never start
+
+	long total = 0;
+	for (long cut = 0; cut <= total; ++cut) {
+		set_flash(start);
+		long first = operations;
+		for (int attempt = 0;; ++attempt) {
+			if (attempt == MAX_BOOTS) {
+				fail("the rescue never got through");
+			}
+			cut_at = attempt == 0 && cut ? operations + cut : 0;
+			if (setjmp(power_lost) != 0) {
+				continue;
+			}
+			if (!rom_bank(&bank)) {
+				fail("nothing boots");
+			}
+			int id = bank_image(bank);
+			booted_bank = bank;
+			erasable_count = bank_released = own_sector_copied = 0;
+			restore_stock_firmware(&report);
+			++runs;
+			if (id == (int)sent) {
+				break;  // on trial, or its restore resumed: it runs
+			}
+			if (id != (int)stuck || report.state != RESTORE_FAILED) {
+				fail("neither the stuck image nor the rescue runs");
+			}
+			update(sent);
+			if (cut == 0) {
+				total = operations - first;
+			}
+		}
+		check_outside_banks();
+	}
+	printf("ok   %-52s %3ld flash operations, every single power cut\n", scenario, total);
 }
 
 int main(void)
@@ -480,6 +618,8 @@ int main(void)
 	memcpy(sent2, kept1, FLASH_BYTES);
 	advance(&send2, sent2);
 	run_phase(&keep2, sent2);
+	test_keep_again(sent2, RW2, RW1);
+	run_rescue(sent2, RW2, RW3);
 
 	memcpy(kept2, sent2, FLASH_BYTES);
 	advance(&keep2, kept2);
@@ -489,6 +629,8 @@ int main(void)
 	memcpy(sent3, kept2, FLASH_BYTES);
 	advance(&send3, sent3);
 	run_phase(&keep3, sent3);
+	test_keep_again(sent3, RW3, RW2);
+	run_rescue(sent3, RW3, RW1);
 
 	memcpy(kept3, sent3, FLASH_BYTES);
 	advance(&keep3, kept3);

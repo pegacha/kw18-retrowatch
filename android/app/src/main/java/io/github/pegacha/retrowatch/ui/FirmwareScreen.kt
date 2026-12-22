@@ -42,6 +42,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.pegacha.retrowatch.R
 import io.github.pegacha.retrowatch.ble.ConnectionState
+import io.github.pegacha.retrowatch.firmware.Transfer
 import io.github.pegacha.retrowatch.protocol.DumperCommands
 import io.github.pegacha.retrowatch.protocol.DumperReply
 import io.github.pegacha.retrowatch.protocol.RestoreError
@@ -221,7 +222,7 @@ private fun TransferSection(transfer: Transfer) {
 @Composable
 private fun SendImageSection(title: String, intro: String, status: WatchStatus, state: FirmwareUiState, viewModel: FirmwareViewModel) {
     val context = LocalContext.current
-    var confirming by remember { mutableStateOf(false) }
+    var confirming by remember { mutableStateOf<ChosenImage?>(null) }
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) viewModel.chooseImage(uri, displayName(context, uri))
     }
@@ -245,16 +246,17 @@ private fun SendImageSection(title: String, intro: String, status: WatchStatus, 
             val colour = if (check.passed || !check.required) Color.Unspecified else MaterialTheme.colorScheme.error
             Text(mark + check.label, color = colour)
         }
-        Button(onClick = { confirming = true }, enabled = checks.allowSend()) { Text("Send to the watch") }
+        Button(onClick = { confirming = state.chosen }, enabled = checks.allowSend()) { Text("Send to the watch") }
     }
 
-    if (confirming) {
+    confirming?.let { chosen ->
         ConfirmSendDialog(
+            imageName = chosen.name,
             onConfirm = {
-                confirming = false
-                viewModel.sendImage()
+                confirming = null
+                viewModel.sendImage(chosen)
             },
-            onDismiss = { confirming = false },
+            onDismiss = { confirming = null },
         )
     }
 }
@@ -287,7 +289,7 @@ private fun ProjectImagesPicker(images: ProjectImages, viewModel: FirmwareViewMo
 }
 
 @Composable
-private fun ConfirmSendDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
+private fun ConfirmSendDialog(imageName: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     var onCharger by rememberSaveable { mutableStateOf(false) }
     var understood by rememberSaveable { mutableStateOf(false) }
 
@@ -296,6 +298,7 @@ private fun ConfirmSendDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
         title = { Text("Replace the watch's firmware?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(imageName, style = MaterialTheme.typography.titleSmall)
                 Text(
                     "The watch checks the whole image before it switches; if anything is off it keeps the firmware " +
                         "it has. A new image of ours starts on trial: the next restart goes back to the firmware " +

@@ -9,12 +9,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import io.github.pegacha.retrowatch.R
 import io.github.pegacha.retrowatch.RetroWatchApplication
 import io.github.pegacha.retrowatch.ble.ConnectionState
+import io.github.pegacha.retrowatch.data.Permissions
 import io.github.pegacha.retrowatch.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,12 +38,19 @@ class WatchService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        ServiceCompat.startForeground(
-            this,
-            NOTIFICATION_ID,
-            buildNotification(connected = false),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
-        )
+        try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildNotification(connected = false),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
+            )
+        } catch (e: SecurityException) {
+            // Android restarted the service after the Bluetooth permission was taken away.
+            Log.w(TAG, "Not allowed to run", e)
+            stopSelf()
+            return
+        }
 
         scope.launch {
             watchManager.status
@@ -52,7 +61,7 @@ class WatchService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        watchManager.connectToSavedWatch()
+        if (Permissions.hasBluetooth(this)) watchManager.connectToSavedWatch()
         return START_STICKY
     }
 
@@ -96,10 +105,13 @@ class WatchService : Service() {
     }
 
     companion object {
+        private const val TAG = "WatchService"
         private const val CHANNEL_ID = "watch_connection"
         private const val NOTIFICATION_ID = 1
 
+        /** Does nothing without the Bluetooth permission: Android wouldn't let it run. */
         fun start(context: Context) {
+            if (!Permissions.hasBluetooth(context)) return
             ContextCompat.startForegroundService(context, Intent(context, WatchService::class.java))
         }
 

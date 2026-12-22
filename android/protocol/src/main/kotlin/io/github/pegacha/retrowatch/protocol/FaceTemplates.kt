@@ -78,24 +78,36 @@ class FaceTemplates(private val renderer: GlyphRenderer, private val locale: Loc
             FaceTemplate.POLAR -> polar(face, text, design)
             FaceTemplate.BARS -> bars(face, text, design)
         }
+        text.drawOverEffects()
         return BuiltFace(face.toBytes(), leftOut)
     }
 
     // ---------------------------------------------------------------------------------------
     // Text in the design's font, each piece with its effect under it.
 
-    private class Strip(val text: Int, val effect: Int?, val width: Int, val height: Int)
+    /** Glyphs of one size, cut to the rows that are used; [top] is the first of those in the line. */
+    private class Glyphs(val masks: List<Mask>, val top: Int) {
+        val width = masks[0].width
+        val height = masks[0].height
+    }
+
+    private class Strip(val text: Int, val effect: Int?, val width: Int, val height: Int, val top: Int)
 
     private inner class Text(val face: FaceBuilder, val design: FaceDesign) {
         val pad = design.effect.padding
         private val made = mutableMapOf<String, Strip>()
 
-        fun strip(glyphs: List<Mask>): Strip {
-            val text = face.addMasks(glyphs)
+        // Effects reach past their text: every text goes over all of them, so none covers a neighbour.
+        private val overEffects = mutableListOf<() -> Unit>()
+
+        fun strip(glyphs: Glyphs): Strip {
+            val text = face.addMasks(glyphs.masks)
             val effect = if (design.effect == TextEffect.NONE) null
-            else face.addShades(glyphs.map { design.effect.under(it) }) { level -> EFFECT_FIRST + level - 1 }
-            return Strip(text, effect, glyphs[0].width, glyphs[0].height)
+            else face.addShades(glyphs.masks.map { design.effect.under(it) }) { level -> EFFECT_FIRST + level - 1 }
+            return Strip(text, effect, glyphs.width, glyphs.height, glyphs.top)
         }
+
+        fun drawOverEffects() = overEffects.forEach { draw -> draw() }
 
         // Each strip once, however many elements use it.
         fun digits(sizePx: Int) = made.getOrPut("digits $sizePx") { strip(digitMasks(design.font, sizePx)) }
@@ -105,29 +117,34 @@ class FaceTemplates(private val renderer: GlyphRenderer, private val locale: Loc
 
         fun number(x: Int, y: Int, s: Strip, source: Int, places: Int, colour: Int = MAIN, flags: Int = 0, advance: Int = s.width) {
             s.effect?.let { face.number(x - pad, y - pad, it, source, places, advance, MAIN, flags) }
-            face.number(x, y, s.text, source, places, advance, colour, flags)
+            overEffects += { face.number(x, y, s.text, source, places, advance, colour, flags) }
         }
 
         fun glyph(x: Int, y: Int, s: Strip, source: Int, low: Int, high: Int, colour: Int = MAIN) {
             s.effect?.let { face.glyph(x - pad, y - pad, it, source, low, high, MAIN) }
-            face.glyph(x, y, s.text, source, low, high, colour)
+            overEffects += { face.glyph(x, y, s.text, source, low, high, colour) }
         }
 
         fun image(x: Int, y: Int, s: Strip, colour: Int = MAIN, flags: Int = 0) {
             s.effect?.let { face.image(x - pad, y - pad, it, colour = MAIN, flags = flags) }
-            face.image(x, y, s.text, colour = colour, flags = flags)
+            overEffects += { face.image(x, y, s.text, colour = colour, flags = flags) }
+        }
+
+        fun icon(x: Int, y: Int, icon: Mask) {
+            val asset = face.addMasks(listOf(icon))
+            overEffects += { face.image(x, y, asset, colour = ACCENT) }
         }
     }
 
     /** The digits 0-9, each centred in a cell as wide as the widest, rows cut to the ink. */
-    private fun digitMasks(font: FaceFont, sizePx: Int): List<Mask> =
+    private fun digitMasks(font: FaceFont, sizePx: Int): Glyphs =
         sameSize((0..9).map { renderer.render(it.toString(), font, sizePx) }, centred = true)
 
-    private fun nameMasks(names: List<String>, font: FaceFont, sizePx: Int): List<Mask> =
+    private fun nameMasks(names: List<String>, font: FaceFont, sizePx: Int): Glyphs =
         sameSize(names.map { renderer.render(it, font, sizePx) }, centred = false)
 
     /** Masks cut to the rows any of them uses, then made as wide as the widest. */
-    private fun sameSize(masks: List<Mask>, centred: Boolean): List<Mask> {
+    private fun sameSize(masks: List<Mask>, centred: Boolean): Glyphs {
         val inked = masks.flatMap { m -> (0 until m.height).filter { y -> (0 until m.width).any { m[it, y] } } }
         val top = inked.minOrNull() ?: 0
         val bottom = inked.maxOrNull() ?: 0
@@ -136,7 +153,7 @@ class FaceTemplates(private val renderer: GlyphRenderer, private val locale: Loc
         val inkWidths = masks.indices.map { rights[it] - lefts[it] + 1 }
         val width = inkWidths.max().coerceIn(1, 255)
         val height = (bottom - top + 1).coerceIn(1, 255)
-        return masks.mapIndexed { i, m ->
+        val cut = masks.mapIndexed { i, m ->
             val out = Mask(width, height)
             val shift = if (centred) (width - inkWidths[i]) / 2 else 0
             for (y in 0 until height) for (x in 0 until inkWidths[i]) {
@@ -144,17 +161,25 @@ class FaceTemplates(private val renderer: GlyphRenderer, private val locale: Loc
             }
             out
         }
+        return Glyphs(cut, top)
     }
 
     private fun weekdayNames() = DayOfWeek.entries.let { days ->
         // Sunday first, as the watch counts.
         listOf(days.last()) + days.dropLast(1)
-    }.map { shortName(it.getDisplayName(TextStyle.SHORT, locale)) }
+    }.let { days -> shortNames(days.map { it.getDisplayName(TextStyle.SHORT, locale) }) }
 
-    private fun monthNames() = Month.entries.map { shortName(it.getDisplayName(TextStyle.SHORT, locale)) }
+    private fun monthNames() = shortNames(Month.entries.map { it.getDisplayName(TextStyle.SHORT, locale) })
 
-    /** Some languages' "short" names are the whole word ("domingo"): three letters at most. */
-    private fun shortName(name: String) = name.trimEnd('.').take(3).uppercase(locale)
+    /**
+     * Some languages' "short" names are the whole word ("domingo"): three letters, or four where
+     * three would be the same as another's (French "juin" and "juillet").
+     */
+    private fun shortNames(names: List<String>): List<String> {
+        val whole = names.map { it.trimEnd('.').uppercase(locale) }
+        val clashing = whole.groupingBy { it.take(3) }.eachCount().filterValues { it > 1 }.keys
+        return whole.map { if (it.take(3) in clashing) it.take(4) else it.take(3) }
+    }
 
     // ---------------------------------------------------------------------------------------
     // Information beside or under the time.
@@ -168,7 +193,8 @@ class FaceTemplates(private val renderer: GlyphRenderer, private val locale: Loc
         }
         var y = 4
         for (info in design.info.sorted().filter { it != FaceInfo.BATTERY }) {
-            val height = if (y + SMALL_TEXT <= HEIGHT) drawInfo(face, text, design, info, x, y, right - x, SMALL_TEXT) else null
+            val above = aboveDigits(text, info)
+            val height = if (y + SMALL_TEXT <= HEIGHT) drawInfo(text, design, info, x, y + above, right - x)?.plus(above) else null
             if (height == null) {
                 leftOut += info
             } else {
@@ -188,50 +214,62 @@ class FaceTemplates(private val renderer: GlyphRenderer, private val locale: Loc
         }
         var x = 2 + text.pad
         for (info in design.info.sorted().filter { it != FaceInfo.BATTERY }) {
-            val width = measureInfo(text, design, info, SMALL_TEXT)
+            val width = measureInfo(text, design, info)
             if (x + width > right) {
                 leftOut += info
                 continue
             }
-            drawInfo(face, text, design, info, x, y, width, SMALL_TEXT)
+            drawInfo(text, design, info, x, y, width)
             x += width + 7
         }
         return leftOut
     }
 
-    private fun measureInfo(text: Text, design: FaceDesign, info: FaceInfo, size: Int): Int = when (info) {
-        FaceInfo.WEEKDAY -> nameMasks(weekdayNames(), design.font, size)[0].width
-        FaceInfo.DATE -> 2 * digitMasks(design.font, size)[0].width + DATE_GAP + 2 * text.pad + nameMasks(monthNames(), design.font, size)[0].width
-        FaceInfo.STEPS -> STEP_ICON.width + 2 + 5 * digitMasks(design.font, size)[0].width
-        FaceInfo.HEART -> HEART_ICON.width + 2 + 3 * digitMasks(design.font, size)[0].width
+    private fun measureInfo(text: Text, design: FaceDesign, info: FaceInfo, size: Int = SMALL_TEXT): Int = when (info) {
+        FaceInfo.WEEKDAY -> nameMasks(weekdayNames(), design.font, size).width
+        FaceInfo.DATE -> 2 * digitMasks(design.font, size).width + DATE_GAP + 2 * text.pad + nameMasks(monthNames(), design.font, size).width
+        FaceInfo.STEPS -> STEP_ICON.width + 2 + 5 * digitMasks(design.font, size).width
+        FaceInfo.HEART -> HEART_ICON.width + 2 + 3 * digitMasks(design.font, size).width
         FaceInfo.BATTERY -> 14
     }
 
-    /** Draws one item; returns its height, or null if it doesn't fit in [width]. */
-    private fun drawInfo(face: FaceBuilder, text: Text, design: FaceDesign, info: FaceInfo, x: Int, y: Int, width: Int, size: Int): Int? {
-        if (measureInfo(text, design, info, size) > width) return null
+    /** How far an item's names reach over the digits' top: the accent of "SÁB". */
+    private fun aboveDigits(text: Text, info: FaceInfo): Int {
+        val names = when (info) {
+            FaceInfo.WEEKDAY -> weekdayNames()
+            FaceInfo.DATE -> monthNames()
+            else -> return 0
+        }
+        return maxOf(0, text.digits(SMALL_TEXT).top - text.names(names, SMALL_TEXT).top)
+    }
+
+    /**
+     * Draws one item with the top of its digits at [y], names on the same baseline. Returns how
+     * far it reaches below that, or null if it doesn't fit in [width].
+     */
+    private fun drawInfo(text: Text, design: FaceDesign, info: FaceInfo, x: Int, y: Int, width: Int): Int? {
+        if (measureInfo(text, design, info) > width) return null
+        val digits = text.digits(SMALL_TEXT)
+        fun name(x: Int, names: List<String>, source: Int, first: Int, last: Int, colour: Int): Int {
+            val strip = text.names(names, SMALL_TEXT)
+            val shift = strip.top - digits.top
+            text.glyph(x, y + shift, strip, source, first, last, colour)
+            return shift + strip.height
+        }
         return when (info) {
-            FaceInfo.WEEKDAY -> {
-                val names = text.names(weekdayNames(), size)
-                text.glyph(x, y, names, FaceBuilder.WEEKDAY, 0, 6, colour = ACCENT)
-                names.height
-            }
+            FaceInfo.WEEKDAY -> name(x, weekdayNames(), FaceBuilder.WEEKDAY, 0, 6, ACCENT)
             FaceInfo.DATE -> {
-                val digits = text.digits(size)
-                val months = text.names(monthNames(), size)
                 text.number(x, y, digits, FaceBuilder.DAY, 2)
-                text.glyph(x + 2 * digits.width + DATE_GAP + 2 * text.pad, y, months, FaceBuilder.MONTH, 1, 12)
-                maxOf(digits.height, months.height)
+                val months = name(x + 2 * digits.width + DATE_GAP + 2 * text.pad, monthNames(), FaceBuilder.MONTH, 1, 12, MAIN)
+                maxOf(digits.height, months)
             }
             FaceInfo.STEPS -> {
-                val digits = text.digits(size)
-                face.image(x, y + (digits.height - STEP_ICON.height) / 2, face.addMasks(listOf(STEP_ICON)), colour = ACCENT)
+                text.icon(x, y + (digits.height - STEP_ICON.height) / 2, STEP_ICON)
                 text.number(x + STEP_ICON.width + 2, y, digits, FaceBuilder.STEPS, 5)
                 digits.height
             }
             FaceInfo.HEART -> {
-                val digits = text.digits(size)
-                face.image(x, y + (digits.height - HEART_ICON.height) / 2, face.addMasks(listOf(HEART_ICON)), colour = ACCENT)
+                text.icon(x, y + (digits.height - HEART_ICON.height) / 2, HEART_ICON)
                 text.number(x + HEART_ICON.width + 2, y, digits, FaceBuilder.HEART, 3, flags = FaceBuilder.HIDE_ZERO)
                 digits.height
             }
@@ -244,13 +282,13 @@ class FaceTemplates(private val renderer: GlyphRenderer, private val locale: Loc
 
     /** Large HH:MM across the top, seconds smaller beside them, the rest along the bottom. */
     private fun digital(face: FaceBuilder, text: Text, design: FaceDesign): Set<FaceInfo> {
-        val secondsWidth = if (design.seconds) 2 * digitMasks(design.font, SECONDS_TEXT)[0].width + 4 else 0
+        val secondsWidth = if (design.seconds) 2 * digitMasks(design.font, SECONDS_TEXT).width + 4 else 0
         val room = WIDTH - 4 - secondsWidth - 2 * text.pad
         // The largest size whose HH:MM fits.
         var size = BIG_TEXT
         while (size > 16) {
-            val digit = digitMasks(design.font, size)[0]
-            val colon = nameMasks(listOf(":"), design.font, size)[0]
+            val digit = digitMasks(design.font, size)
+            val colon = nameMasks(listOf(":"), design.font, size)
             if (4 * (digit.width + 1) + colon.width + 2 <= room && digit.height <= 50) break
             size -= 2
         }

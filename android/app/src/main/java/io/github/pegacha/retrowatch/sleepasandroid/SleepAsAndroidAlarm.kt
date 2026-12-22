@@ -5,9 +5,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
-import io.github.pegacha.retrowatch.ble.ConnectionState
 import io.github.pegacha.retrowatch.protocol.Alarm
 import io.github.pegacha.retrowatch.protocol.MusicKey
 import io.github.pegacha.retrowatch.protocol.NotificationType
@@ -58,6 +59,7 @@ class SleepAsAndroidAlarm(
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             Log.i(TAG, "Received ${intent.action}")
+            if (intent.action != AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED && !mayBeSleepAsAndroid(this)) return
             when (intent.action) {
                 ALARM_STARTED -> startBuzzing()
                 ALARM_DISMISSED, ALARM_SNOOZED -> {
@@ -87,15 +89,12 @@ class SleepAsAndroidAlarm(
                 .collect { copyNextAlarmToWatch() }
         }
         scope.launch {
-            watchManager.status
-                .map { it.connection }
-                .distinctUntilChanged()
-                .collect { connection ->
-                    if (connection == ConnectionState.READY) {
-                        delay(AFTER_CONNECT_DELAY_MS) // after the settings, which also write the alarms
-                        copyNextAlarmToWatch()
-                    }
+            watchManager.sessions.collect { session ->
+                if (session > 0) {
+                    delay(AFTER_CONNECT_DELAY_MS) // after the settings, which also write the alarms
+                    copyNextAlarmToWatch()
                 }
+            }
         }
         scope.launch {
             // A one-off watch alarm only holds a time of day, so an alarm more than a day away
@@ -107,7 +106,23 @@ class SleepAsAndroidAlarm(
         }
     }
 
+    /**
+     * Any app can send these events, and the receiver has to be open to them. They only count with
+     * Sleep as Android installed and the option on, and, where Android names the sender, from it.
+     */
+    private fun mayBeSleepAsAndroid(received: BroadcastReceiver): Boolean {
+        if (!settingsSync.settings.value.followSleepAsAndroid) return false
+        val sender = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) received.sentFromPackage else null
+        if (sender != null) return sender == PACKAGE
+        return try {
+            appContext.packageManager.getApplicationInfo(PACKAGE, 0).enabled
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        }
+    }
+
     private fun startBuzzing() {
+        if (isRinging) return
         buzzing?.cancel()
         buzzing = scope.launch {
             watchManager.sendNotification(NotificationType.SYSTEM_REMINDER, "Wake up! Find phone: snooze")

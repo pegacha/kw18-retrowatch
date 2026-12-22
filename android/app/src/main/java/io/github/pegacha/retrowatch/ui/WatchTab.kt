@@ -1,13 +1,10 @@
 package io.github.pegacha.retrowatch.ui
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -30,6 +27,7 @@ import io.github.pegacha.retrowatch.watch.WatchStatus
 import io.github.pegacha.retrowatch.weather.WeatherState
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -201,28 +199,32 @@ private fun WeatherSection(
     onLocationGranted: () -> Unit,
     onSendNow: () -> Unit,
 ) {
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        onLocationGranted()
-    }
     val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
+    val dayAndTimeFormat = DateTimeFormatter.ofPattern("EEE d MMM, HH:mm")
 
     Section(title = "Weather", icon = R.drawable.ic_weather) {
         if (!locationGranted) {
             Text("Allow approximate location so RetroWatch can send the forecast for where you are. It is updated every hour while the watch is connected.")
-            Button(onClick = { launcher.launch(Permissions.location) }) { Text("Allow location") }
+            PermissionButton("Allow location", Permissions.location, onResult = onLocationGranted)
             return@Section
         }
 
         val report = weather.lastReport
         InfoRow("Place", weather.place?.city?.ifEmpty { "Unknown town" } ?: "Finding…")
-        InfoRow("Now", report?.let { "${it.temperatureCelsius}° ${conditionLabel(it.condition)}, ${it.humidityPercent}% humidity" } ?: "-")
-        InfoRow("Today", report?.let { "${it.today.lowCelsius}° to ${it.today.highCelsius}°" } ?: "-")
+        val now = LocalDateTime.now()
+        // A report from hours ago isn't the weather now: it says when it's from.
+        val fetched = weather.reportTime?.takeIf { it.isBefore(now.minusHours(CURRENT_WEATHER_HOURS)) }
+        val today = fetched == null || fetched.toLocalDate() == now.toLocalDate()
+        InfoRow(fetched?.format(if (today) timeFormat else dayAndTimeFormat) ?: "Now", report?.let { "${it.temperatureCelsius}° ${conditionLabel(it.condition)}, ${it.humidityPercent}% humidity" } ?: "-")
+        InfoRow(if (today) "Today" else "That day", report?.let { "${it.today.lowCelsius}° to ${it.today.highCelsius}°" } ?: "-")
         InfoRow("Sent to watch", weather.lastSent?.format(timeFormat) ?: "-")
         weather.error?.let { Text("Last update failed: $it", color = MaterialTheme.colorScheme.error) }
         OutlinedButton(onClick = onSendNow, enabled = connected) { Text("Send weather now") }
         weather.creditLine?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
 }
+
+private const val CURRENT_WEATHER_HOURS = 2L
 
 private fun conditionLabel(condition: WeatherCondition): String =
     condition.name.lowercase().replace('_', ' ')

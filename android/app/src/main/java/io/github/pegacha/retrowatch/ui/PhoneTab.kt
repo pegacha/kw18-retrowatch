@@ -86,6 +86,10 @@ private fun HealthConnectSection(healthConnect: HealthConnectState, onPermission
             else -> {
                 Text("On. Watch data is copied after every sync.")
                 InfoRow("Last copied", healthConnect.lastExport?.format(timeFormat) ?: "-")
+                if (healthConnect.partly) {
+                    Text("Some kinds of data aren't allowed, so those are left out.")
+                    OutlinedButton(onClick = { requestPermissions.launch(HealthConnectExport.PERMISSIONS) }) { Text("Allow the rest") }
+                }
                 Text(
                     "To see it in Google Health, open Connections → Partner apps → Sync your favorite health apps there. It reads everything except blood pressure.",
                     style = MaterialTheme.typography.bodySmall,
@@ -104,10 +108,6 @@ private fun CallsSection(
     onOptionsChange: (PhoneOptions) -> Unit,
     onPermissionsChanged: () -> Unit,
 ) {
-    val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        onPermissionsChanged()
-    }
-
     Section(title = "Calls", icon = R.drawable.ic_calls) {
         SwitchRow("Show incoming calls on the watch", options.forwardCalls) {
             onOptionsChange(options.copy(forwardCalls = it))
@@ -120,9 +120,7 @@ private fun CallsSection(
         when {
             !CallRejecter.isSupported -> Text("Rejecting calls from the watch needs Android 9 or later.")
             canReject -> Text("The watch's reject key hangs up phone calls.")
-            else -> OutlinedButton(onClick = { requestPermission.launch(CallRejecter.PERMISSION) }) {
-                Text("Allow rejecting calls from the watch")
-            }
+            else -> PermissionButton("Allow rejecting calls from the watch", arrayOf(CallRejecter.PERMISSION), onResult = onPermissionsChanged)
         }
     }
 }

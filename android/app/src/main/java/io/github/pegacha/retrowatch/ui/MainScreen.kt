@@ -1,7 +1,5 @@
 package io.github.pegacha.retrowatch.ui
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.clickable
@@ -170,13 +168,9 @@ private fun ConnectionPill(status: WatchStatus) {
 
 @Composable
 private fun PermissionsStep(onGranted: () -> Unit) {
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        onGranted()
-    }
-
     Section(title = "Permissions needed", icon = R.drawable.ic_about) {
         Text("RetroWatch needs Bluetooth access to find and talk to your watch, and permission to show a notification while it stays connected.")
-        Button(onClick = { launcher.launch(Permissions.all) }) { Text("Grant permissions") }
+        PermissionButton("Grant permissions", Permissions.all, onResult = onGranted)
     }
 }
 

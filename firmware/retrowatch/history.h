@@ -7,7 +7,8 @@
 // Sleep: inside the app's sleep window (opcode 0x09; 21:00 to 09:00 until it
 // says), each minute is awake (steps, or a lot of movement), restless (some
 // movement), deep (still for 10 minutes or more) or light (still, but not
-// that long). A watch left lying still in the window counts as asleep.
+// that long). A watch left lying still in the window counts as asleep, but
+// not one on the charger or switched off.
 //
 // No hardware here: the main loop passes the clock and the counters in, so
 // the host tests (test/test_history.c) can drive it.
@@ -45,8 +46,9 @@ typedef struct {
 void history_init(void);
 
 // Call on every main-loop pass: whether the clock is set and its local
-// seconds, and the step and movement counts since start-up (activity.h).
-void history_poll(int clock_set, u32 now, u32 steps_total, u32 movement_total);
+// seconds, the step and movement counts since start-up (activity.h), and
+// whether the watch may be on a wrist.
+void history_poll(int clock_set, u32 now, u32 steps_total, u32 movement_total, int worn);
 
 u32 history_steps_today(void);
 

@@ -110,7 +110,10 @@ void messages_init(void)
 
 static __attribute__((noinline)) void start_message(u8 id, u8 type)
 {
+	// The new record may take the sector of the oldest messages.
+	shown_index = -1;
 	incoming = records_begin(&ring);
+	count = count_kept();
 	incoming_id = id;
 	incoming_length = 0;
 	code_point = 0;
@@ -147,9 +150,7 @@ static __attribute__((noinline)) void finish_message(void)
 	if (!records_write(record, AT_LENGTH, &incoming_length, 1) || !records_commit(&ring, record)) {
 		return;
 	}
-	if (count < MESSAGES_KEPT) {
-		++count;
-	}
+	count = count_kept();
 	shown_index = -1;
 	is_new = 1;
 }

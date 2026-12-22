@@ -17,7 +17,7 @@ Custom firmware and an Android companion app for the KW18 retro smartwatch
 | `tools/sync_wiki.py` | publishes the Obsidian notes to the GitHub wiki |
 | `tools/stock_faces.py` | renders the stock firmware's three watch faces from its own graphics, with random values |
 | `firmware/faces/` | RetroWatch's watch-face format and the built-in face (the stock face 2, rebuilt from the stock graphics) |
-| `firmware/retrowatch/` | RetroWatch, our own firmware: the stock face 2 with a colour set from the app, steps, battery, weather, notifications with vibration; runs on trial until kept, then takes its own updates. Not yet run on the watch |
+| `firmware/retrowatch/` | RetroWatch, our own firmware: the stock face 2 with a colour set from the app, or a face made in the app, steps, sleep, heart rate, alarms, weather, notifications; runs on trial until kept, then takes its own updates |
 | `firmware/common/` | code every image of ours shares: the restore, the update gate, the maintenance commands, packing and checks, with their power-cut tests |
 | `firmware/stock/` | the stock firmware 2806, cleaned of personal data, and packed for the update path |
 | `firmware/images/` | the packed images the app downloads: RetroWatch, the dumper (and the stock one from `firmware/stock/`) |
@@ -43,11 +43,16 @@ Needs JDK 17+ and the Android SDK (platform 36). From `android/`:
 
 ```powershell
 .\gradlew :protocol:test        # protocol unit tests, no Android SDK needed
-.\gradlew :app:testDebugUnitTest # app unit tests (battery forecast)
+.\gradlew :app:testDebugUnitTest # app unit tests
 .\gradlew :app:assembleDebug    # builds app/build/outputs/apk/debug/app-debug.apk
 ```
 
+The releases here are the release build. The debug build also takes raw packets for the watch over adb.
+
 ## Credits
+
+Libraries in the app and the StickS3 programmer: [THIRD_PARTY.md](THIRD_PARTY.md).
+
 Icons by [juicy_fish](https://www.flaticon.com/authors/juicy-fish) on Flaticon, used under the [Flaticon licence](https://www.flaticon.com/legal), which requires this credit. They are recoloured to the app's own colours. The licence covers the drawings only for use in the app: they are not covered by anything else in this repository.
 
 - App icon: [Casio icons created by juicy_fish - Flaticon](https://www.flaticon.com/free-icons/casio)

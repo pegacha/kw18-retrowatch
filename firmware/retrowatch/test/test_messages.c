@@ -115,6 +115,26 @@ static void test_cut_short(void)
 	check(message && message->type == 8 && strcmp(text_of(message), "Next") == 0, "the next one is");
 }
 
+// Showing a message while the next ones come in: their records take the
+// sector of the oldest.
+static void test_read_while_more_come(void)
+{
+	flash_sim_erase_all();
+	messages_init();
+	char text[20];
+	for (int i = 0; i < 100; ++i) {
+		snprintf(text, sizeof text, "Message %d", i);
+		send_message(2, text, -1);
+		int last = messages_count() - 1;
+		const message_t *message = messages_get(last);
+		snprintf(text, sizeof text, "Message %d", i - last);
+		check(message && strcmp(text_of(message), text) == 0, "the oldest counted can be read");
+		send_message(8, "Only the first packet of two", 1);
+		message = messages_get(messages_count() - 1);
+		check(message && strncmp(text_of(message), "Message ", 8) == 0, "also while another comes in");
+	}
+}
+
 static void test_accents(void)
 {
 	flash_sim_erase_all();
@@ -138,6 +158,7 @@ int main(void)
 {
 	test_kept_across_restart();
 	test_newest_first();
+	test_read_while_more_come();
 	test_cut_short();
 	test_accents();
 	test_clear();

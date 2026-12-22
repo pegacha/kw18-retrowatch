@@ -58,16 +58,16 @@ class DumperClient(private val watchManager: WatchManager) {
 
     suspend fun goBack() = request<DumperReply.GoBackResult>(DumperCommands.goBack(), timeoutMs = FLASH_STEP_TIMEOUT_MS)
 
-    suspend fun prepareUpdate() =
-        request<DumperReply.UpdatePreparation>(DumperCommands.prepareUpdate(), timeoutMs = FLASH_STEP_TIMEOUT_MS)
-
     /**
      * Reads [size] bytes of flash from address 0. Each 4 KB piece is streamed, then the dumper's
      * own CRC of that piece is compared with what arrived; a piece that's incomplete or doesn't
      * match is read again, up to [ATTEMPTS] times. [onProgress] gets the bytes read so far.
      */
-    suspend fun readFlash(size: Int, onProgress: (Int) -> Unit): ByteArray {
-        watchManager.requestFastConnection()
+    suspend fun readFlash(size: Int, onProgress: (Int) -> Unit): ByteArray =
+        watchManager.readFast { readPieces(size, onProgress) }
+            ?: throw FlashReadException("Something else is being sent or read.")
+
+    private suspend fun readPieces(size: Int, onProgress: (Int) -> Unit): ByteArray {
         val flash = ByteArray(size)
         for (address in 0 until size step PIECE) {
             val piece = readPiece(address) ?: throw FlashReadException("Couldn't read 0x%06X after $ATTEMPTS tries.".format(address))

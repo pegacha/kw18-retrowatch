@@ -14,8 +14,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -25,6 +23,10 @@ import kotlinx.coroutines.sync.withLock
 data class WeatherState(
     val place: Place? = null,
     val lastReport: WeatherReport? = null,
+    /** Where [lastReport] is for. */
+    val reportPlace: Place? = null,
+    /** When [lastReport] was fetched. */
+    val reportTime: LocalDateTime? = null,
     val lastSent: LocalDateTime? = null,
     /** Credit for the source of [lastReport]. */
     val creditLine: String? = null,
@@ -53,15 +55,12 @@ class WeatherUpdater(
 
     init {
         scope.launch {
-            watchManager.status
-                .map { it.connection }
-                .distinctUntilChanged()
-                .collect { connection ->
-                    if (connection == ConnectionState.READY) {
-                        delay(AFTER_CONNECT_DELAY_MS) // let the connect-time commands go first
-                        sendWeather()
-                    }
+            watchManager.sessions.collect { session ->
+                if (session > 0) {
+                    delay(AFTER_CONNECT_DELAY_MS) // let the connect-time commands go first
+                    sendWeather()
                 }
+            }
         }
         scope.launch {
             while (true) {
@@ -83,23 +82,33 @@ class WeatherUpdater(
     fun sendNow() {
         scope.launch {
             refreshPlace()
+            _state.update { it.copy(lastSent = null) }  // fetched afresh, however recent the last
             sendWeather()
         }
     }
 
     private suspend fun refreshPlace() {
-        val place = placeFinder.currentPlace() ?: return
+        val found = placeFinder.currentPlace() ?: return
+        // Offline, Android can't name the town: near the last one, keep that name.
+        val known = _state.value.place
+        val place = if (found.city.isEmpty() && known != null && known.isNear(found)) known else found
         preferences.weatherPlace = place
         _state.update { it.copy(place = place) }
     }
 
-    /** [onlyIfStale] skips the update when the last one is recent and for the same town. */
+    /**
+     * Sends a report for the saved place: a fresh one, or the last again when it's recent and for
+     * the same town. [onlyIfStale] skips it altogether then: the watch already has it.
+     */
     private suspend fun sendWeather(onlyIfStale: Boolean = false) {
         // Checked inside the lock, so triggers that arrive together send only once.
         updateLock.withLock {
             val place = _state.value.place ?: return
             if (watchManager.status.value.connection != ConnectionState.READY) return
-            if (onlyIfStale && !isStale(place)) return
+            if (!isStale(place)) {
+                if (!onlyIfStale) _state.value.lastReport?.let(watchManager::sendWeather)
+                return
+            }
 
             val sources = if (place.countryCode == PORTUGAL) listOf(ipma, openMeteo) else listOf(openMeteo)
             var lastError: Exception? = null
@@ -108,7 +117,7 @@ class WeatherUpdater(
                     val report = source.fetch(place)
                     watchManager.sendWeather(report)
                     _state.update {
-                        it.copy(lastReport = report, lastSent = LocalDateTime.now(), creditLine = source.creditLine, error = null)
+                        it.copy(lastReport = report, reportPlace = place, reportTime = LocalDateTime.now(), lastSent = LocalDateTime.now(), creditLine = source.creditLine, error = null)
                     }
                     return
                 } catch (error: Exception) {
@@ -123,7 +132,7 @@ class WeatherUpdater(
     private fun isStale(place: Place): Boolean {
         val state = _state.value
         val lastSent = state.lastSent ?: return true
-        return state.lastReport?.city != place.city ||
+        return state.reportPlace != place ||
             lastSent.isBefore(LocalDateTime.now().minusMinutes(STALE_AFTER_MINUTES))
     }
 

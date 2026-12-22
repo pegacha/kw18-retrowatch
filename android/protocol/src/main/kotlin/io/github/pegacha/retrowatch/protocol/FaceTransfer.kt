@@ -56,7 +56,7 @@ object FaceTransfer {
             DATA or Opcode.FAILURE_FLAG -> WatchReply.FaceDataRefused(error = byte(1), next = byte(2) or (byte(3) shl 8) or (byte(4) shl 16))
             END -> WatchReply.FaceResult(byte(1))
             INFO -> WatchReply.FaceInUse(custom = byte(1) == 1)
-            RESET -> WatchReply.FaceInUse(custom = false)
+            RESET -> WatchReply.BuiltInFaceResult(error = byte(1))
             else -> null
         }
     }

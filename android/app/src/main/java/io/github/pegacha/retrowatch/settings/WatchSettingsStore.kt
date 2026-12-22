@@ -15,6 +15,7 @@ import io.github.pegacha.retrowatch.protocol.UserProfile
 import io.github.pegacha.retrowatch.protocol.WatchLanguage
 import io.github.pegacha.retrowatch.protocol.WatchScreen
 import java.time.DayOfWeek
+import java.time.LocalDateTime
 import java.time.LocalTime
 import org.json.JSONArray
 import org.json.JSONObject
@@ -66,6 +67,7 @@ class WatchSettingsStore(context: Context) {
         put("screens", JSONArray(settings.screens.map { it.name }))
         put("originalFace", settings.originalFace)
         put("faceDesign", settings.faceDesign.toJson())
+        put("alarmsSetAt", settings.alarmsSetAt.toString())
         put("alarms", JSONArray(settings.alarms.map { alarm ->
             JSONObject().apply {
                 put("enabled", alarm.enabled)
@@ -117,6 +119,7 @@ class WatchSettingsStore(context: Context) {
                 weightKg = profile.getInt("weightKg"),
                 stepGoal = profile.getInt("stepGoal"),
             ),
+            alarmsSetAt = json.optString("alarmsSetAt").takeIf { it.isNotEmpty() }?.let(LocalDateTime::parse) ?: defaults.alarmsSetAt,
             alarms = (0 until alarms.length()).map { slot ->
                 val alarm = alarms.getJSONObject(slot)
                 Alarm(

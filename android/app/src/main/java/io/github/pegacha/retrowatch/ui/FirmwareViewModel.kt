@@ -14,6 +14,7 @@ import io.github.pegacha.retrowatch.firmware.DumperAnswer
 import io.github.pegacha.retrowatch.firmware.DumperClient
 import io.github.pegacha.retrowatch.firmware.FirmwareDownloads
 import io.github.pegacha.retrowatch.firmware.FlashReadException
+import io.github.pegacha.retrowatch.firmware.Transfer
 import io.github.pegacha.retrowatch.protocol.CatalogEntry
 import io.github.pegacha.retrowatch.protocol.CatalogMismatchException
 import io.github.pegacha.retrowatch.protocol.DumperCommands
@@ -21,8 +22,6 @@ import io.github.pegacha.retrowatch.protocol.DumperReply
 import io.github.pegacha.retrowatch.protocol.FirmwareImage
 import io.github.pegacha.retrowatch.protocol.InvalidImageException
 import io.github.pegacha.retrowatch.protocol.RestoreError
-import io.github.pegacha.retrowatch.protocol.TelinkOta
-import io.github.pegacha.retrowatch.protocol.UpdateGate
 import io.github.pegacha.retrowatch.protocol.WatchFirmware
 import io.github.pegacha.retrowatch.watch.WatchStatus
 import java.io.ByteArrayOutputStream
@@ -33,7 +32,6 @@ import java.security.MessageDigest
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,15 +44,11 @@ import kotlinx.coroutines.withContext
 /** An image file the user picked, and whether it can be sent. */
 data class ChosenImage(val name: String, val image: FirmwareImage?, val problem: String?)
 
-/** One condition for sending an image, as the screen lists it. */
 /** One line of the list shown before a send. A check that isn't [required] is only a warning. */
 data class SendCheck(val label: String, val passed: Boolean, val required: Boolean = true)
 
 /** Whether a send may go ahead: every required check passes. */
 fun List<SendCheck>.allowSend() = all { it.passed || !it.required }
-
-/** Progress of a firmware transfer, or how it ended. */
-data class Transfer(val sent: Int, val total: Int, val finished: Boolean = false, val message: String? = null)
 
 data class FlashDump(
     val read: Int = 0,
@@ -100,6 +94,7 @@ data class FirmwareUiState(
 class FirmwareViewModel(application: Application) : AndroidViewModel(application) {
 
     private val watchManager = (application as RetroWatchApplication).watchManager
+    private val sender = (application as RetroWatchApplication).firmwareSender
     private val dumper = DumperClient(watchManager)
     private val downloads = FirmwareDownloads()
 
@@ -115,6 +110,9 @@ class FirmwareViewModel(application: Application) : AndroidViewModel(application
 
     init {
         loadProjectImages()
+        viewModelScope.launch {
+            sender.transfer.collect { transfer -> _state.update { it.copy(transfer = transfer) } }
+        }
         // Each time the dumper comes up, find out how its restore went.
         viewModelScope.launch {
             watchManager.status.map { it.runningOurFirmware }.distinctUntilChanged().collect { running ->
@@ -145,7 +143,8 @@ class FirmwareViewModel(application: Application) : AndroidViewModel(application
             } catch (e: IOException) {
                 ChosenImage(name, image = null, problem = "Couldn't read the file: ${e.message}")
             }
-            _state.update { it.copy(chosen = chosen, transfer = null) }
+            sender.clear()
+            _state.update { it.copy(chosen = chosen) }
         }
     }
 
@@ -175,9 +174,8 @@ class FirmwareViewModel(application: Application) : AndroidViewModel(application
             } catch (e: IOException) {
                 ChosenImage(name, image = null, problem = "Couldn't download it: ${e.message}")
             }
-            _state.update {
-                it.copy(chosen = chosen, transfer = null, projectImages = it.projectImages.copy(downloading = null))
-            }
+            sender.clear()
+            _state.update { it.copy(chosen = chosen, projectImages = it.projectImages.copy(downloading = null)) }
         }
     }
 
@@ -192,10 +190,12 @@ class FirmwareViewModel(application: Application) : AndroidViewModel(application
         if (status.runningRetroWatch && ourStatus?.canKeep == true && !ourStatus.updateAllowed) {
             // RetroWatch's own update path: the image goes into the other bank.
             checks += SendCheck("RetroWatch is kept (a trial image can't take updates)", ourStatus.kept)
+            checks += knownImageCheck(image)
             checks += SendCheck("Image fits a bank (${BANK_ROOM / 1024} KB)", image != null && image.size <= BANK_ROOM)
             checks += batteryCheck(status)
         } else if (status.runningOurFirmware) {
             checks += SendCheck("The watch is stuck and takes updates", ourStatus?.updateAllowed == true)
+            checks += knownImageCheck(image)
             checks += batteryCheck(status)
             checks += SendCheck("Image fits before our image (${(ourStatus?.let(::updateRoom) ?: 0) / 1024} KB)",
                 image != null && ourStatus != null && image.size <= updateRoom(ourStatus))
@@ -214,6 +214,12 @@ class FirmwareViewModel(application: Application) : AndroidViewModel(application
         return checks
     }
 
+    /** The watch runs whatever passes its own checks, so only images known to work on it go out. */
+    private fun knownImageCheck(image: FirmwareImage?) = SendCheck(
+        "Image is RetroWatch, the dumper or the KW18's own stock firmware",
+        image != null && ((image.isOurs && image.hasIdentityBlock) || image.isKnownStock),
+    )
+
     /**
      * A gate: nothing is sent below [LOW_BATTERY], nor with the level unknown. Flash written at a
      * low supply voltage can be corrupted (the SDK's flash.c warns about it), and RetroWatch
@@ -229,74 +235,10 @@ class FirmwareViewModel(application: Application) : AndroidViewModel(application
         return SendCheck(label, percent != null && percent >= LOW_BATTERY)
     }
 
-    /** Sends the chosen image, if every required one of [sendChecks] passes. */
-    fun sendImage() {
-        val status = watchManager.status.value
-        val current = _state.value
-        val chosen = current.chosen?.image ?: return
-        if (!sendChecks(status, current).allowSend()) return
-
-        viewModelScope.launch {
-            val image = try {
-                // Our images keep the watch's address, so the app finds the watch again by itself.
-                val address = status.savedAddress
-                val deviceInfo = watchManager.deviceInfoPacket
-                if (chosen.isOurs && address != null && deviceInfo != null) chosen.withIdentity(address, deviceInfo) else chosen
-            } catch (e: InvalidImageException) {
-                _state.update { it.copy(transfer = Transfer(0, 0, finished = true, message = e.message)) }
-                return@launch
-            }
-
-            val packets = TelinkOta.allPackets(image.bytes())
-            if (status.runningRetroWatch && current.dumperStatus?.kept == true) {
-                val problem = prepareRetroWatchUpdate(packets.size)
-                if (problem != null) {
-                    _state.update { it.copy(transfer = Transfer(0, packets.size, finished = true, message = problem)) }
-                    return@launch
-                }
-            }
-            _state.update { it.copy(transfer = Transfer(0, packets.size, message = SETTLING)) }
-            val startedAt = System.currentTimeMillis()
-            val stopped = watchManager.sendFirmwareUpdate(packets) { count ->
-                _state.update { it.copy(transfer = Transfer(count, packets.size)) }
-            }
-            val seconds = (System.currentTimeMillis() - startedAt) / 1000
-            val message = if (stopped == null) {
-                "All sent in $seconds s. The watch checks the image and restarts: into the new firmware if it checked out, " +
-                    "into the old one if not. The app reconnects by itself."
-            } else {
-                "Stopped after $seconds s: $stopped. The watch keeps the firmware it had. If it stays on its update " +
-                    "screen, reconnect and use End a stuck update."
-            }
-            Log.i(TAG, "Transfer of ${packets.size} packets: ${stopped ?: "complete"}")
-            _state.update { state -> state.copy(transfer = state.transfer?.copy(finished = true, message = message)) }
-        }
-    }
-
-    /**
-     * Asks a kept RetroWatch to free and erase its other bank, and waits until it takes the
-     * update. Returns null when it's ready, or why not.
-     */
-    private suspend fun prepareRetroWatchUpdate(packetCount: Int): String? {
-        val startedAt = System.currentTimeMillis()
-        while (System.currentTimeMillis() - startedAt < PREPARE_TIMEOUT_MS) {
-            when (val answer = dumper.prepareUpdate()) {
-                is DumperAnswer.Reply -> {
-                    val reply = answer.reply
-                    if (reply.error != RestoreError.OK) return "RetroWatch can't take an update: ${reply.error.label}."
-                    if (reply.ready) return null
-                    if (reply.gate == UpdateGate.FAILED) return "RetroWatch couldn't erase its other bank. It keeps running as it was."
-                    _state.update {
-                        it.copy(transfer = Transfer(0, packetCount,
-                            message = "Making room on the watch: ${reply.sectorsErased} of ${reply.sectorCount} sectors erased."))
-                    }
-                }
-                is DumperAnswer.Refused -> return "RetroWatch refused the update (${answer.refusal.code})."
-                DumperAnswer.NoAnswer -> Unit  // busy erasing, or a slow link: ask again
-            }
-            delay(PREPARE_POLL_MS)
-        }
-        return "RetroWatch didn't get ready for the update in time. Nothing was sent."
+    /** Sends [chosen], the image the user confirmed, if every required one of [sendChecks] passes. */
+    fun sendImage(chosen: ChosenImage) {
+        val image = chosen.image ?: return
+        if (sendChecks(watchManager.status.value, _state.value.copy(chosen = chosen)).allowSend()) sender.send(image)
     }
 
     // ---- While our firmware runs ----
@@ -387,20 +329,7 @@ class FirmwareViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    /** Gets the watch out of an update that stopped part-way; see [WatchManager.cancelWatchUpdate]. */
-    fun cancelWatchUpdate() {
-        viewModelScope.launch {
-            _state.update { it.copy(transfer = Transfer(0, 0, message = SETTLING)) }
-            val stopped = watchManager.cancelWatchUpdate()
-            val message = if (stopped == null) {
-                "Sent the end of the update. The watch should restart within a few seconds with the firmware it had."
-            } else {
-                "Couldn't end the update: $stopped."
-            }
-            Log.i(TAG, "Cancel update: ${stopped ?: "sent"}")
-            _state.update { it.copy(transfer = Transfer(0, 0, finished = true, message = message)) }
-        }
-    }
+    fun cancelWatchUpdate() = sender.cancelWatchUpdate()
 
     /** Restarts the dumper; once the stock firmware is restored, the watch comes back as itself. */
     fun restartWatch() = runCommand("Restart") {
@@ -483,9 +412,13 @@ class FirmwareViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    /** Dumps hold the vendor's firmware: they stay in the app's own storage unless the user saves a copy. */
+    /**
+     * Dumps hold the vendor's firmware and the watch's messages: only the last one stays, in the
+     * app's own storage, unless the user saves a copy.
+     */
     private fun keepDump(flash: ByteArray): File {
         val folder = File(getApplication<Application>().filesDir, "firmware").apply { mkdirs() }
+        folder.listFiles { file -> file.name.startsWith("kw18-flash-") }?.forEach { it.delete() }
         val name = "kw18-flash-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".bin"
         return File(folder, name).apply { writeBytes(flash) }
     }
@@ -510,18 +443,11 @@ class FirmwareViewModel(application: Application) : AndroidViewModel(application
         private const val MAX_PIN_CHANGES = 40
         private const val MAX_IMAGE_FILE = 512 * 1024
         private const val DEFAULT_FLASH_SIZE = 512 * 1024
-        private const val SETTLING =
-            "Waiting for the link to settle on the watch's own slow setting (up to 30 s). Keep the phone near the watch."
-
         /** An image's bank: from 0x20000 up to the stock graphics at 0x3C000 (check_image.py). */
         const val BANK_ROOM = 0x1C000
 
         /** The SDK's default update area, 128 KB, less a little for its own bookkeeping. */
         private const val MAX_STOCK_UPDATE = 124 * 1024
-
-        /** Erasing the other bank takes about 5 s; leave room for a slow link. */
-        private const val PREPARE_TIMEOUT_MS = 60_000L
-        private const val PREPARE_POLL_MS = 1_000L
 
         /** Mirrors aim_updates_at_stock_bank() in the dumper: up to the dumper, at most 256 KB. */
         fun updateRoom(status: DumperReply.Status): Int {

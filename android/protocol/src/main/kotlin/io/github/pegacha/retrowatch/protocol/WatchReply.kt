@@ -88,6 +88,9 @@ sealed interface WatchReply {
     /** Whether the watch draws a face the app sent, or its built-in one. */
     data class FaceInUse(val custom: Boolean) : WatchReply
 
+    /** The answer to going back to the built-in face: 0 once it's drawn (see [FaceTransfer.describe]). */
+    data class BuiltInFaceResult(val error: Int) : WatchReply
+
     data class Unknown(val hex: String) : WatchReply
 }
 

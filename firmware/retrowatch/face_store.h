@@ -6,6 +6,9 @@
 // a magic, a generation number (the higher wins), the face's size and the
 // generation's complement. Without a good slot the built-in face is drawn.
 //
+// A new face's magic is marked as not drawn yet until the watch has drawn it
+// once: if that restarts the watch, the face is left out from then on.
+//
 // The transfer, from the app's commands (commands.c):
 //   face_store_begin   the face's size; the slot is then erased a sector at a
 //                      time by face_store_poll, so the link keeps going
@@ -59,8 +62,12 @@ u32 face_store_received(void);
 // Returns FACE_STORE_OK once the face is in use, or why not.
 int face_store_finish(void);
 
-// Back to the built-in face: the stored ones are marked unusable.
-void face_store_forget(void);
+// Call after the face was drawn: a new one is then kept across restarts.
+void face_store_drawn(void);
+
+// Back to the built-in face: the stored ones are marked unusable. Returns a
+// face_store_error; with FACE_STORE_BATTERY_LOW nothing changed.
+int face_store_forget(void);
 
 // The flash operations, as records.h has them.
 void records_flash_read(u32 address, u32 length, u8 *out);

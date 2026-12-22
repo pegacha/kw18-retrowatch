@@ -2,12 +2,12 @@ package io.github.pegacha.retrowatch.ui
 
 import android.Manifest
 import android.content.ContentValues
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.MediaStore
+import android.util.Log
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -34,9 +34,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.pegacha.retrowatch.protocol.WatchReply
 import java.time.LocalDateTime
@@ -50,11 +52,9 @@ import java.time.format.DateTimeFormatter
 @Composable
 fun CameraScreen(viewModel: MainViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     var granted by remember {
-        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+        mutableStateOf(hasCamera(context))
     }
-    val askForCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
     val imageCapture = remember { ImageCapture.Builder().build() }
     var saved by remember { mutableStateOf(0) }
     var problem by remember { mutableStateOf<String?>(null) }
@@ -88,8 +88,16 @@ fun CameraScreen(viewModel: MainViewModel, onBack: () -> Unit) {
     }
 
     BackHandler(onBack = onBack)
-    LaunchedEffect(Unit) {
-        if (!granted) askForCamera.launch(Manifest.permission.CAMERA)
+    // Allowed in the phone's settings meanwhile?
+    LifecycleResumeEffect(Unit) {
+        granted = hasCamera(context)
+        onPauseOrDispose { }
+    }
+    // The preview stays up while the phone stands somewhere, waiting for the watch.
+    val view = LocalView.current
+    DisposableEffect(view) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
     }
     // The watch shows its camera screen for as long as this one is open.
     DisposableEffect(Unit) {
@@ -117,23 +125,10 @@ fun CameraScreen(viewModel: MainViewModel, onBack: () -> Unit) {
         TabContent(Modifier.padding(padding)) {
             if (!granted) {
                 Text("The camera remote needs the camera.")
-                Button(onClick = { askForCamera.launch(Manifest.permission.CAMERA) }) { Text("Allow the camera") }
+                PermissionButton("Allow the camera", arrayOf(Manifest.permission.CAMERA)) { granted = hasCamera(context) }
                 return@TabContent
             }
-            AndroidView(
-                factory = { viewContext ->
-                    PreviewView(viewContext).also { view ->
-                        val providerFuture = ProcessCameraProvider.getInstance(viewContext)
-                        providerFuture.addListener({
-                            val provider = providerFuture.get()
-                            val preview = Preview.Builder().build().also { it.surfaceProvider = view.surfaceProvider }
-                            provider.unbindAll()
-                            provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
-                        }, ContextCompat.getMainExecutor(viewContext))
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().aspectRatio(3f / 4f),
-            )
+            CameraPreview(imageCapture, onProblem = { problem = it })
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Press the watch's button to take a photo; hold it 3 s to close.")
                 Button(onClick = ::takePhoto) { Text("Take a photo") }
@@ -143,3 +138,37 @@ fun CameraScreen(viewModel: MainViewModel, onBack: () -> Unit) {
         }
     }
 }
+
+/** The back camera's picture. The camera is let go of when this leaves the screen. */
+@Composable
+private fun CameraPreview(imageCapture: ImageCapture, onProblem: (String) -> Unit) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val previewView = remember { PreviewView(context) }
+
+    DisposableEffect(lifecycleOwner) {
+        val providerFuture = ProcessCameraProvider.getInstance(context)
+        var left = false
+        providerFuture.addListener({
+            if (left) return@addListener
+            try {
+                val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
+                val provider = providerFuture.get()
+                provider.unbindAll()
+                provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
+            } catch (e: Exception) {
+                Log.w("CameraScreen", "No camera", e)
+                onProblem("The camera didn't open: ${e.message}")
+            }
+        }, ContextCompat.getMainExecutor(context))
+        onDispose {
+            left = true
+            if (providerFuture.isDone) runCatching { providerFuture.get().unbindAll() }
+        }
+    }
+
+    AndroidView(factory = { previewView }, modifier = Modifier.fillMaxWidth().aspectRatio(3f / 4f))
+}
+
+private fun hasCamera(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED

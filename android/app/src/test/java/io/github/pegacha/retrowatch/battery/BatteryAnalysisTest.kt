@@ -59,6 +59,15 @@ class BatteryAnalysisTest {
     }
 
     @Test
+    fun aWaveringLevelIsNotCharging() {
+        val readings = (0..20L).map { reading(it, 80 - it.toInt() + if (it % 2 == 0L) 2 else 0) }
+        assertEquals(1, BatteryAnalysis.discharges(readings).size)
+        val day = BatteryAnalysis.days(readings, days = 1, ZoneOffset.UTC, LocalDate.parse("2026-12-01")).single()
+        assertFalse(day.charged)
+        assertEquals(21, day.usedPercent)  // from 82 down to 61
+    }
+
+    @Test
     fun sumsUseAndChargingPerDay() {
         val readings = listOf(reading(1, 100), reading(12, 94), reading(25, 90), reading(26, 100), reading(30, 97))
         val days = BatteryAnalysis.days(readings, days = 3, ZoneOffset.UTC, LocalDate.parse("2026-12-02"))

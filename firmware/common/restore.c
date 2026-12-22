@@ -3,7 +3,8 @@
 // The steps, each checked before the next one starts:
 //   1. Find which bank this image runs from: its signature, read through the
 //      SPI interface, where the boot register says the ROM started.
-//   2. Find the stock image: the one whose boot flag the update zeroed.
+//   2. Find the stock image: the other bank's, whose boot flag the update
+//      zeroed.
 //   3. Copy the stock image's first 4 KB sector into a backup area inside
 //      this dumper's own image, read it back, then save a header with its
 //      CRC. Nothing of the stock image has been touched yet.
@@ -42,6 +43,8 @@
 #define BACKUP_MAGIC      0x4B42574B  // "KWBK"
 #define KEPT_MAGIC        0x5045454B  // "KEEP"
 #define KEPT_OFFSET       0x800    // in the header sector, away from the header
+#define RELEASED_MAGIC    0x4E4F4E45  // "ENON"
+#define RELEASED_OFFSET   0x900    // in the header sector too
 #define WRITE_ATTEMPTS    3
 #define STATUS_READ_CMD   0x05
 #define STATUS_PROTECT    0x1C     // BP0..BP2 in the low status byte
@@ -100,6 +103,11 @@ static u32 erasable[5];
 static int erasable_count;
 static int bank_released;
 static u32 released_bank;
+
+// restore_keep() has a good copy of this image's own first sector, so a
+// second try must not copy the sector again: a failed rewrite may have left
+// it damaged.
+static u8 own_sector_copied;
 
 // ---------------------------------------------------------------------------
 // Small helpers.
@@ -277,87 +285,46 @@ static int flash_is_protected(void)
 // ---------------------------------------------------------------------------
 // Step 2: find the stock image.
 
-// An image whose boot flag an update zeroed: "\0\0\0\0" at +8 (this SDK),
-// "\0NLT" (an SDK that zeroes only the flag byte, or clear_own_flag()), or
-// anything in between that a write cut short leaves: every bit of the marker
-// is one of "KNLT"'s, and the flag isn't valid. Its size must be sane.
-static int looks_like_zeroed_image(u32 bank, u32 own_bank, u32 *size)
+// The size of the image in a bank that an update retired, or 0 if there's no
+// such image. The update zeroes its "KNLT" marker, all of it (this SDK) or
+// only the flag byte (clear_own_flag()), and a cut can leave anything in
+// between, so every bit still set must be one of "KNLT"'s: an erased or
+// unrelated marker isn't.
+static u32 retired_image_size(u32 bank)
 {
 	static const u8 kMarker[4] = {VALID_FLAG, 'N', 'L', 'T'};
 	u8 marker[4];
 	restore_read_flash(bank + FLAG_OFFSET, sizeof marker, marker);
-	if (marker[0] == VALID_FLAG) {
-		return 0;
-	}
 	for (int i = 0; i < 4; ++i) {
 		if (marker[i] & ~kMarker[i]) {
 			return 0;
 		}
 	}
-
-	// Compared with the room left rather than as an end address: a size word
-	// of FFFFFF00 (zero-filled data) would wrap that round to a small number.
-	*size = read_word(bank + SIZE_OFFSET);
-	if (*size < 2 * SECTOR_SIZE || *size > FLASH_SIZE - bank) {
-		return 0;
-	}
-	u32 end = bank + *size;
-	if (bank < own_bank && end > own_bank) {
-		return 0;  // would run into this image
-	}
-	return 1;
+	u32 size = read_word(bank + SIZE_OFFSET);
+	return size >= 2 * SECTOR_SIZE && size <= UPDATE_ROOM ? size : 0;
 }
 
-// An image in the second bank that is still bootable, seen from bank 0: an
-// update into bank 0 that lost power between marking the new image valid and
-// zeroing the old one leaves this. Bank 0 wins, so the old image only needs
-// this one's flag cleared to boot again.
-static int looks_like_valid_image(u32 bank, u32 *size)
-{
-	u8 marker[4];
-	restore_read_flash(bank + FLAG_OFFSET, sizeof marker, marker);
-	if (marker[0] != VALID_FLAG || !bytes_equal(marker + 1, kMarkerTail, 3)) {
-		return 0;
-	}
-	*size = read_word(bank + SIZE_OFFSET);
-	return *size >= 2 * SECTOR_SIZE && *size <= UPDATE_ROOM;
-}
-
+// The ROM starts bank 0 or the second bank and nothing else, so the previous
+// image can only be in the one this image isn't in. Nowhere else is looked
+// at: the faces the app sends lie on other 64 KB steps, and one can look
+// just like a retired image (up to RetroWatch 32 every step was searched).
+//
+// From bank 0, the second bank's flag may still be valid: an update into bank
+// 0 that lost power before retiring the old image leaves that, and bank 0
+// wins. From the second bank it can't be, or bank 0 would have started.
 static int find_stock_bank(u32 own_bank, restore_report_t *report)
 {
-	// An update into another bank zeroes bank 0's flag, so that's the only
-	// candidate unless this dumper itself sits in bank 0.
-	if (own_bank != 0) {
-		if (!looks_like_zeroed_image(0, own_bank, &report->stock_size)) {
-			return RESTORE_ERR_STOCK_NOT_FOUND;
-		}
-		report->stock_bank = 0;
-		return RESTORE_OK;
-	}
-
-	// Nothing inside an image is an image of its own. This image's backup
-	// area holds a copy of the previous image's first sector, flag cleared and
-	// size intact, and it can sit on a 64 KB step: RetroWatch 16's is 0x10000
-	// into the image. The same goes for a backup area inside a found image.
-	u32 covered_until = read_word(own_bank + SIZE_OFFSET);
-	int matches = 0;
-	for (u32 bank = BANK_STEP; bank < FLASH_SIZE; bank += BANK_STEP) {
-		u32 size;
-		if (bank >= covered_until && looks_like_zeroed_image(bank, own_bank, &size)) {
-			report->stock_bank = bank;
-			report->stock_size = size;
-			covered_until = bank + size;
-			++matches;
-		}
-	}
-	if (matches == 0 && looks_like_valid_image(SECOND_BANK, &report->stock_size)) {
-		report->stock_bank = SECOND_BANK;
-		return RESTORE_OK;
-	}
-	if (matches == 0) {
+	if (own_bank != 0 && own_bank != SECOND_BANK) {
 		return RESTORE_ERR_STOCK_NOT_FOUND;
 	}
-	return matches == 1 ? RESTORE_OK : RESTORE_ERR_STOCK_AMBIGUOUS;
+	u32 bank = own_bank == 0 ? SECOND_BANK : 0;
+	u32 size = retired_image_size(bank);
+	if (size == 0) {
+		return RESTORE_ERR_STOCK_NOT_FOUND;
+	}
+	report->stock_bank = bank;
+	report->stock_size = size;
+	return RESTORE_OK;
 }
 
 // ---------------------------------------------------------------------------
@@ -448,7 +415,9 @@ static __attribute__((noinline)) int rewrite_first_sector(u32 bank, u32 backup_a
 	}
 
 	if (!first_sector_matches(bank, backup_address, 0xFF)) {
-		if (!is_erased(bank, SECTOR_SIZE) && !erase_sector(bank)) {
+		// Even if it reads blank: an erase cut near its end leaves cells
+		// that do, and drift back later. This sector has to boot.
+		if (!erase_sector(bank)) {
 			return RESTORE_ERR_STOCK_ERASE_FAILED;
 		}
 		for (u32 offset = 0; offset < SECTOR_SIZE; offset += CHUNK_SIZE) {
@@ -487,6 +456,14 @@ static int image_kept(u32 header_address)
 	return read_word(header_address + KEPT_OFFSET) == KEPT_MAGIC;
 }
 
+// An image whose restore failed gave the other bank up for a rescue. What is
+// there may be half erased, so it's never to be made bootable, whatever its
+// marker looks like by now.
+static int other_bank_given_up(u32 header_address)
+{
+	return read_word(header_address + RELEASED_OFFSET) == RELEASED_MAGIC;
+}
+
 // A kept image changes nothing at start-up. It only reports what it finds,
 // and whether a copy of the previous image is there to go back to.
 static void describe_kept_image(restore_report_t *report, u32 header_address)
@@ -523,6 +500,9 @@ static int run_steps(restore_report_t *report)
 	if (image_kept(header_address)) {
 		describe_kept_image(report, header_address);
 		return RESTORE_OK;
+	}
+	if (other_bank_given_up(header_address)) {
+		return RESTORE_ERR_STOCK_NOT_FOUND;
 	}
 	allow_erase(backup_address);
 	allow_erase(header_address);
@@ -590,7 +570,9 @@ void restore_stock_firmware(restore_report_t *report)
 //
 // Release: forget the saved copy (it would describe an image about to be
 // overwritten), zero the other bank's marker, then let its sectors be erased.
-// This image stays valid throughout, so a cut always starts it again.
+// This image stays valid throughout, so a cut always starts it again. The
+// same goes for an image whose restore failed (the rescue): its own flag was
+// never cleared, or it wouldn't have started.
 
 int restore_can_go_back(const restore_report_t *report)
 {
@@ -634,10 +616,14 @@ int restore_keep(restore_report_t *report)
 	u32 header_address = report->backup_addr + SECTOR_SIZE;
 	u32 copy_address = report->backup_addr + 2 * SECTOR_SIZE;
 
-	allow_erase(copy_address);
-	int error = copy_own_first_sector(own_bank, copy_address);
-	if (error != RESTORE_OK) {
-		return error;
+	int error;
+	if (!own_sector_copied) {
+		allow_erase(copy_address);
+		error = copy_own_first_sector(own_bank, copy_address);
+		if (error != RESTORE_OK) {
+			return error;
+		}
+		own_sector_copied = 1;
 	}
 
 	// The CPU runs nothing from its first sector (vectors and RAM code are
@@ -677,9 +663,23 @@ int restore_go_back(restore_report_t *report)
 	return report->own_bank == 0 ? clear_own_flag(report->own_bank) : RESTORE_OK;
 }
 
+// Whether this image's restore failed in a way that still says for certain
+// which bank it runs from, with its own flag still valid.
+static int stuck_but_bootable(const restore_report_t *report)
+{
+	u8 flag;
+	if (report->state != RESTORE_FAILED || report->error == RESTORE_ERR_OWN_BANK_NOT_FOUND
+	    || report->error == RESTORE_ERR_BANK_REGISTER_MISMATCH
+	    || report->error == RESTORE_ERR_FLASH_PROTECTED) {
+		return 0;
+	}
+	restore_read_flash(report->own_bank + FLAG_OFFSET, 1, &flag);
+	return flag == VALID_FLAG;
+}
+
 int restore_release_previous(restore_report_t *report)
 {
-	if (report->state != RESTORE_KEPT) {
+	if (report->state != RESTORE_KEPT && !stuck_but_bootable(report)) {
 		return RESTORE_ERR_NOT_KEPT;
 	}
 	if (report->own_bank != 0 && report->own_bank != SECOND_BANK) {
@@ -687,9 +687,16 @@ int restore_release_previous(restore_report_t *report)
 	}
 	u32 other_bank = report->own_bank == 0 ? SECOND_BANK : 0;
 
+	// A failed restore may have stopped before it knew where its copy goes.
 	u32 header_address = report->backup_addr + SECTOR_SIZE;
+	static const u32 given_up = RELEASED_MAGIC;
+	if (report->state != RESTORE_KEPT && report->backup_addr != 0
+	    && !program_and_verify(header_address + RELEASED_OFFSET, sizeof given_up,
+	                           (const u8 *)&given_up)) {
+		return RESTORE_ERR_RELEASE_FAILED;
+	}
 	static const u32 forgotten = 0;
-	if (!is_erased(header_address, sizeof(u32))
+	if (report->backup_addr != 0 && !is_erased(header_address, sizeof(u32))
 	    && !program_and_verify(header_address, sizeof forgotten, (const u8 *)&forgotten)) {
 		return RESTORE_ERR_RELEASE_FAILED;
 	}
@@ -710,5 +717,5 @@ int restore_erase_released(u32 address)
 	    || address >= released_bank + UPDATE_ROOM) {
 		return 0;
 	}
-	return is_erased(address, SECTOR_SIZE) || erase_sector(address);
+	return erase_sector(address);
 }

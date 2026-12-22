@@ -18,6 +18,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- So an update to the watch goes on with the phone's screen off. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Weather: download forecasts, for roughly where the phone is. -->
     <uses-permission android:name="android.permission.INTERNET" />

@@ -1,13 +1,13 @@
 package io.github.pegacha.retrowatch.history
 
 import android.util.Log
-import io.github.pegacha.retrowatch.ble.ConnectionState
 import io.github.pegacha.retrowatch.protocol.Opcode
 import io.github.pegacha.retrowatch.protocol.WatchCommands
 import io.github.pegacha.retrowatch.protocol.WatchReply
 import io.github.pegacha.retrowatch.watch.WatchManager
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -18,9 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -36,7 +34,7 @@ data class HistoryState(
 
 /**
  * Copies the watch's 15-minute history to the phone: after each connection and every hour.
- * Asks which days hold data, then reads today and any earlier day not yet complete here.
+ * Asks which days hold data, then reads today and any earlier day not read since it ended.
  */
 class HistorySync(
     private val watchManager: WatchManager,
@@ -56,15 +54,12 @@ class HistorySync(
             }
         }
         scope.launch {
-            watchManager.status
-                .map { it.connection }
-                .distinctUntilChanged()
-                .collect { connection ->
-                    if (connection == ConnectionState.READY) {
-                        delay(AFTER_CONNECT_DELAY_MS) // after the clock, info and weather commands
-                        sync()
-                    }
+            watchManager.sessions.collect { session ->
+                if (session > 0) {
+                    delay(AFTER_CONNECT_DELAY_MS) // after the clock, info and weather commands
+                    sync()
                 }
+            }
         }
         scope.launch {
             while (true) {
@@ -96,6 +91,11 @@ class HistorySync(
                     (reply is WatchReply.Failure && reply.opcode == Opcode.DAY_HISTORY.code)
             }
             if (finished == null) Log.w(TAG, "Day -$daysAgo didn't finish in time")
+            // The watch counts back from its own date: past midnight, the rest waits an hour.
+            if (LocalDate.now() != today) break
+            if (finished != null && daysAgo > 0 && LocalTime.now() >= LAST_SLOT_SAVED) {
+                store.markComplete(today.minusDays(daysAgo.toLong()))
+            }
         }
         refreshState(lastSynced = LocalDateTime.now())
     }
@@ -131,5 +131,7 @@ class HistorySync(
         const val SYNC_INTERVAL_MS = 60 * 60 * 1000L
         const val REPLY_TIMEOUT_MS = 5_000L
         const val DAY_TIMEOUT_MS = 20_000L
+        /** The watch saves a day's last slot just after midnight. */
+        val LAST_SLOT_SAVED: LocalTime = LocalTime.of(0, 5)
     }
 }

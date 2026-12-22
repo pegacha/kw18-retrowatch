@@ -24,7 +24,8 @@ void settings_remember(const u8 *packet, int length);
 #define SETTINGS_MAX_PACKET 20
 
 // The kept packet that sets `opcode` (and, for alarms and their labels,
-// `slot`), copied into `packet`. Returns its length, 0 if there is none.
+// `slot`), copied into `packet` with zeros after it. Returns its length with
+// those, 0 if there is none.
 int settings_find(u8 opcode, int slot, u8 packet[SETTINGS_MAX_PACKET]);
 
 // Forgets every setting (the app's "clear data").

@@ -56,6 +56,8 @@ static void erase_all(void)
 	}
 }
 
+static int draw_new_faces = 1;  // 0: the watch restarts before it has drawn one
+
 // Sends `size` bytes of `face` as the app does: 16 at a time, the last
 // packet padded. Stops after `packets` if that's not -1.
 static int send(const u8 *face, u32 size, int packets)
@@ -74,7 +76,11 @@ static int send(const u8 *face, u32 size, int packets)
 			return -3;
 		}
 	}
-	return face_store_finish();
+	int result = face_store_finish();
+	if (result == FACE_STORE_OK && draw_new_faces) {
+		face_store_drawn();
+	}
+	return result;
 }
 
 // The built-in face with another background colour, so faces can be told apart.
@@ -182,6 +188,43 @@ static void test_refusals(void)
 	check(!face_store_in_use(), "and never used");
 }
 
+static void test_restart_while_drawing(void)
+{
+	flash_sim_erase_all();
+	start_watch();
+	send(make_variant(0x80), face_builtin_size, -1);
+	draw_new_faces = 0;
+	check(send(make_variant(0x40), face_builtin_size, -1) == FACE_STORE_OK, "a second face is taken");
+	draw_new_faces = 1;
+	check(face_background() == red_to_565(0x40), "and drawn");
+	start_watch();
+	check(face_background() == red_to_565(0x80), "if that restarted the watch, the one before is back");
+	check(send(make_variant(0x20), face_builtin_size, -1) == FACE_STORE_OK, "and another can be sent");
+	start_watch();
+	check(face_background() == red_to_565(0x20), "and stays");
+}
+
+static void test_low_battery(void)
+{
+	flash_sim_erase_all();
+	start_watch();
+	face_store_begin(face_builtin_size);
+	battery_ok = 0;
+	for (int pass = 0; pass < 5; ++pass) {
+		now += 200000 * 16;
+		face_store_poll();
+	}
+	check(flash_sim_writes == 0, "nothing is erased once the battery is low");
+	battery_ok = 1;
+	check(send(make_variant(0x80), face_builtin_size, -1) == FACE_STORE_OK, "it goes in after charging");
+	battery_ok = 0;
+	int writes = flash_sim_writes;
+	check(face_store_forget() == FACE_STORE_BATTERY_LOW && flash_sim_writes == writes && face_store_in_use(),
+	      "nor is a face forgotten");
+	battery_ok = 1;
+	check(face_store_forget() == FACE_STORE_OK && !face_store_in_use(), "that waits for the battery too");
+}
+
 static void test_forget(void)
 {
 	flash_sim_erase_all();
@@ -202,6 +245,8 @@ int main(void)
 	test_transfer();
 	test_cut_short();
 	test_refusals();
+	test_restart_while_drawing();
+	test_low_battery();
 	test_forget();
 	if (failures) {
 		printf("test_face_store: %d failures\n", failures);

@@ -5,6 +5,7 @@ import io.github.pegacha.retrowatch.appearance.AppearanceStore
 import io.github.pegacha.retrowatch.battery.BatteryLog
 import io.github.pegacha.retrowatch.battery.BatteryLogger
 import io.github.pegacha.retrowatch.data.WatchPreferences
+import io.github.pegacha.retrowatch.firmware.FirmwareSender
 import io.github.pegacha.retrowatch.health.HealthConnectExport
 import io.github.pegacha.retrowatch.history.HistoryStore
 import io.github.pegacha.retrowatch.history.HistorySync
@@ -30,6 +31,9 @@ class RetroWatchApplication : Application() {
         private set
 
     lateinit var watchManager: WatchManager
+        private set
+
+    lateinit var firmwareSender: FirmwareSender
         private set
 
     lateinit var weatherUpdater: WeatherUpdater
@@ -75,8 +79,9 @@ class RetroWatchApplication : Application() {
         super.onCreate()
         preferences = WatchPreferences(this)
         watchManager = WatchManager(this, preferences)
+        firmwareSender = FirmwareSender(watchManager)
         weatherUpdater = WeatherUpdater(this, preferences, watchManager)
-        appUpdater = AppUpdater(this)
+        appUpdater = AppUpdater(this, watchManager)
         historyStore = HistoryStore(this)
         historySync = HistorySync(watchManager, historyStore)
         healthConnectExport = HealthConnectExport(this, historyStore, historySync.state)

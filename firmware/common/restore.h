@@ -28,8 +28,8 @@ enum restore_error {
 	RESTORE_ERR_BANK_REGISTER_MISMATCH, // the boot register disagrees with the search
 	RESTORE_ERR_BACKUP_AREA_MISPLACED,  // the backup area isn't where the build put it
 	RESTORE_ERR_FLASH_PROTECTED,        // the flash status register blocks writes
-	RESTORE_ERR_STOCK_NOT_FOUND,        // no image with a zeroed boot flag
-	RESTORE_ERR_STOCK_AMBIGUOUS,        // more than one candidate image
+	RESTORE_ERR_STOCK_NOT_FOUND,        // no image with a zeroed boot flag in the other bank
+	RESTORE_ERR_STOCK_AMBIGUOUS,        // more than one candidate image (up to RetroWatch 32)
 	RESTORE_ERR_STOCK_HEADER_UNEXPECTED, // the stock image's header looks wrong
 	RESTORE_ERR_BACKUP_NOT_ERASED,      // the backup area couldn't be cleared
 	RESTORE_ERR_BACKUP_COPY_MISMATCH,   // the backup copy didn't read back the same
@@ -41,7 +41,7 @@ enum restore_error {
 	RESTORE_ERR_NOT_ON_TRIAL,           // keep: only after a finished restore
 	RESTORE_ERR_NO_PREVIOUS_COPY,       // go back: no saved copy of the previous image
 	RESTORE_ERR_OWN_SECTOR_FAILED,      // keep: this image's first sector didn't rewrite
-	RESTORE_ERR_NOT_KEPT,               // release: only a kept image gives up the other bank
+	RESTORE_ERR_NOT_KEPT,               // release: only a kept or a stuck image gives up the other bank
 	RESTORE_ERR_RELEASE_FAILED,         // release: a write didn't stick
 	RESTORE_ERR_BATTERY_LOW,            // keep, go back, update: the battery is too low to write flash
 };
@@ -76,7 +76,8 @@ int restore_keep(restore_report_t *report);
 int restore_go_back(restore_report_t *report);
 
 // For an update into the previous image's bank: forgets the saved copy and
-// makes sure the previous image can't boot. Kept images only.
+// makes sure the previous image can't boot. Only for a kept image, or one
+// whose restore failed and that still boots by itself (the rescue).
 int restore_release_previous(restore_report_t *report);
 
 // Erases one sector of a released bank, checked. Returns 1 on success.

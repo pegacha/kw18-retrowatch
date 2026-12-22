@@ -81,6 +81,12 @@ static int in_window_of(u8 opcode, const wall_time_t *now)
 
 // 0D slot type hour minute, then a flag per day (Sunday first), then "once".
 // Type 0 is off, 1 a plain alarm, 2 one with a label (sent next, in 1C).
+// One set to ring once is saved as off when it rings, its type moved to a
+// byte the app leaves 0, so the label can still be told.
+#define ALARM_TYPE     2
+#define ALARM_WAS_TYPE 13
+#define ALARM_LABELLED 2
+
 static int read_alarm(int slot, alarm_t *out, u8 *packet)
 {
 	int length = settings_find(0x0D, slot, packet);
@@ -133,8 +139,9 @@ static __attribute__((noinline)) int alarm_due(int slot, const wall_time_t *now)
 		return 0;
 	}
 	if (alarm.once) {
-		packet[2] = 0;
-		settings_remember(packet, 13);
+		packet[ALARM_WAS_TYPE] = packet[ALARM_TYPE];
+		packet[ALARM_TYPE] = 0;
+		settings_remember(packet, ALARM_WAS_TYPE + 1);
 		return 1;
 	}
 	return (alarm.days >> now->weekday) & 1;
@@ -201,14 +208,15 @@ enum schedule_event schedule_minute(const wall_time_t *now, u32 steps_today, int
 
 // 1C slot, then the label in UTF-16 big-endian after a byte-order mark. Only
 // ASCII is kept (the watch's font has nothing else); other characters show
-// as '?'. A plain alarm (type 1) or one with none sent has "". One set to
-// ring once is saved as off (type 0) when it rings, so that keeps its label.
+// as '?'. A plain alarm or one with none sent has "": a label left from an
+// earlier alarm in the slot isn't its own.
 void schedule_alarm_label(int slot, char out[SCHEDULE_LABEL_LENGTH + 1])
 {
 	u8 p[SETTINGS_MAX_PACKET];
 	alarm_t alarm;
 	out[0] = 0;
-	if (slot < 0 || slot >= SCHEDULE_ALARMS || !read_alarm(slot, &alarm, p) || p[2] == 1) {
+	if (slot < 0 || slot >= SCHEDULE_ALARMS || !read_alarm(slot, &alarm, p)
+	    || (p[ALARM_TYPE] ? p[ALARM_TYPE] : p[ALARM_WAS_TYPE]) != ALARM_LABELLED) {
 		return;
 	}
 	int length = settings_find(0x1C, slot, p);

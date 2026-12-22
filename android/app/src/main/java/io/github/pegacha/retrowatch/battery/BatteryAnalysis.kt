@@ -31,22 +31,24 @@ object BatteryAnalysis {
     private const val MIN_HOURS = 1.0
     private const val MIN_DROP = 2
 
+    /** The level the watch reports wavers by a percent or two: a smaller rise isn't charging. */
+    private const val CHARGING_RISE = 3
+
     /**
-     * Splits readings into stretches without charging, oldest first. A rise in percent counts as
-     * charging too, because the watch doesn't always report that it is charging.
+     * Splits readings into stretches without charging, oldest first. A clear rise in percent
+     * counts as charging too, because the watch doesn't always report that it is charging.
      */
     fun discharges(readings: List<BatteryReading>): List<List<BatteryReading>> {
         val stretches = mutableListOf<List<BatteryReading>>()
         var current = mutableListOf<BatteryReading>()
-        var previous: BatteryReading? = null
         for (reading in readings) {
-            val rose = previous != null && reading.percent > previous.percent
+            val lowest = current.minOfOrNull { it.percent }
+            val rose = lowest != null && reading.percent >= lowest + CHARGING_RISE
             if (reading.charging || rose) {
                 if (current.isNotEmpty()) stretches += current
                 current = mutableListOf()
             }
             if (!reading.charging) current += reading
-            previous = reading
         }
         if (current.isNotEmpty()) stretches += current
         return stretches
@@ -66,12 +68,16 @@ object BatteryAnalysis {
     fun days(readings: List<BatteryReading>, days: Int, zone: ZoneId, today: LocalDate): List<BatteryDay> {
         val used = mutableMapOf<LocalDate, Int>()
         val charged = mutableSetOf<LocalDate>()
-        readings.zipWithNext { before, after ->
-            val date = after.time.atZone(zone).toLocalDate()
-            used[date] = used.getOrDefault(date, 0) + maxOf(before.percent - after.percent, 0)
-            if (after.charging || after.percent > before.percent) charged += date
+        var lowest = readings.firstOrNull()?.percent ?: 0  // since it was last charged
+        for (reading in readings) {
+            val date = reading.time.atZone(zone).toLocalDate()
+            used[date] = used.getOrDefault(date, 0) + maxOf(lowest - reading.percent, 0)
+            if (reading.charging || reading.percent >= lowest + CHARGING_RISE) {
+                charged += date
+                lowest = reading.percent
+            }
+            lowest = minOf(lowest, reading.percent)
         }
-        readings.firstOrNull()?.let { used.putIfAbsent(it.time.atZone(zone).toLocalDate(), 0) }
 
         return (0 until days).map { daysAgo ->
             val date = today.minusDays(daysAgo.toLong())

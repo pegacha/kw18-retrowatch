@@ -6,19 +6,30 @@ running this after pushing a change is what delivers it to the phone.
 Usage (from the project root):
     python tools/release.py
 
-Needs: a clean, pushed working tree; the GitHub CLI, logged in; and the signing key in
-..\\kw18-signing (see the Android App note). Releases are tagged build-N, where N is the
-app's versionCode (the commit count).
+The published app is the release build: the debug one takes raw packets over adb. Both have
+the same key, so either installs over the other.
+
+Needs: a clean, pushed working tree; the GitHub CLI, logged in; the signing key in
+..\\kw18-signing (see the Android App note); and in .firmware-check (one line, not in git) the
+command that runs `make check test` in firmware/retrowatch here, with its TC32_HOME and SDK.
+The app offers the firmware image from this repository, so it's checked along with it: the
+tests pass, and the image is what the source builds. Releases are tagged build-N, where N is
+the app's versionCode (the commit count).
 """
+import re
+import shlex
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ANDROID_DIR = PROJECT_ROOT / "android"
-APK_PATH = ANDROID_DIR / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
+APK_PATH = ANDROID_DIR / "app" / "build" / "outputs" / "apk" / "release" / "app-release.apk"
 SIGNING_PROPERTIES = PROJECT_ROOT.parent / "kw18-signing" / "keystore.properties"
+FIRMWARE_CHECK_FILE = PROJECT_ROOT / ".firmware-check"
+FIRMWARE_DIR = PROJECT_ROOT / "firmware"
 GH = shutil.which("gh") or r"C:\Program Files\GitHub CLI\gh.exe"
 
 
@@ -40,9 +51,24 @@ def check_ready() -> None:
     run(GH, "auth", "status")
 
 
+def check_firmware() -> None:
+    if not FIRMWARE_CHECK_FILE.exists():
+        sys.exit(f"Put the command that checks the firmware in {FIRMWARE_CHECK_FILE.name}.")
+    print("Checking the firmware...")
+    run(*shlex.split(FIRMWARE_CHECK_FILE.read_text(encoding="utf-8")))
+
+    version = re.search(r"FIRMWARE_VERSION (\d+)", (FIRMWARE_DIR / "retrowatch" / "version.h").read_text()).group(1)
+    published = FIRMWARE_DIR / "images" / f"kw18-retrowatch-{version}.bin"
+    packed = FIRMWARE_DIR / "retrowatch" / "_build" / "packed.bin"
+    run(sys.executable, str(FIRMWARE_DIR / "common" / "pack.py"),
+        str(FIRMWARE_DIR / "retrowatch" / "_build" / "retrowatch.bin"), str(packed))
+    if packed.read_bytes() != published.read_bytes():
+        sys.exit(f"{published.name} isn't what the source builds: pack it again and update the catalogue.")
+
+
 def build_apk() -> None:
     gradle = ANDROID_DIR / ("gradlew.bat" if sys.platform == "win32" else "gradlew")
-    run(str(gradle), ":protocol:test", ":app:assembleDebug", "--console=plain", cwd=ANDROID_DIR)
+    run(str(gradle), ":protocol:test", ":app:testDebugUnitTest", ":app:assembleRelease", "--console=plain", cwd=ANDROID_DIR)
 
 
 def release_notes() -> str:
@@ -73,7 +99,9 @@ def main() -> None:
     build_number = int(run("git", "rev-list", "--count", "HEAD"))
     if run(GH, "release", "list", "--limit", "1", "--json", "tagName", "--jq", ".[].tagName") == f"build-{build_number}":
         sys.exit(f"build-{build_number} is already published.")
-    build_apk()
+    with ThreadPoolExecutor() as pool:
+        for job in [pool.submit(check_firmware), pool.submit(build_apk)]:
+            job.result()
     publish(build_number)
 
 

@@ -31,6 +31,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 
@@ -75,6 +77,7 @@ private fun SaturationValueSquare(hue: Float, saturation: Float, value: Float, o
         modifier = Modifier
             .fillMaxWidth()
             .height(160.dp)
+            .semantics { contentDescription = "Saturation and brightness" }
             .clipToBounds()
             .pointerInput(Unit) {
                 trackTouch { position, size ->
@@ -96,6 +99,7 @@ private fun HueBar(hue: Float, onPick: (Float) -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .height(28.dp)
+            .semantics { contentDescription = "Hue" }
             .pointerInput(Unit) {
                 trackTouch { position, size -> currentOnPick(fraction(position.x, size.width) * 360f) }
             },

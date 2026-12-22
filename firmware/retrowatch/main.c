@@ -47,6 +47,10 @@ _attribute_ram_code_ void irq_handler(void)
 	irq_blt_sdk_handler();
 }
 
+// The app corrects the clock by a little now and then. Up to this much, no
+// minute is checked twice or left out.
+#define CLOCK_CORRECTION_MIN 5
+
 // Once a minute, once the app has set the clock: alarms and the move
 // reminder (schedule.h).
 static void check_schedule(void)
@@ -56,16 +60,18 @@ static void check_schedule(void)
 		return;
 	}
 	u32 minute = wall_clock_seconds() / 60;
-	if (minute == last_minute) {
-		return;
+	if (last_minute == 0xFFFFFFFF) {
+		last_minute = minute;  // not when the clock is first set, mid-minute
 	}
-	int first = last_minute == 0xFFFFFFFF;
+	if (minute <= last_minute && last_minute - minute <= CLOCK_CORRECTION_MIN) {
+		return;  // checked already
+	}
+	if (minute > last_minute && minute - last_minute <= CLOCK_CORRECTION_MIN) {
+		minute = last_minute + 1;  // one a pass, so none is left out
+	}
 	last_minute = minute;
-	if (first) {
-		return;  // not when the clock is first set, mid-minute
-	}
 	wall_time_t now;
-	wall_clock_split(wall_clock_seconds(), &now);
+	wall_clock_split(minute * 60, &now);
 	int slot = -1;
 	enum schedule_event event = schedule_minute(&now, history_steps_today(), &slot);
 	switch (event) {
@@ -144,7 +150,8 @@ int main(void)
 			check_raise();
 			heart_poll();
 		}
-		history_poll(wall_clock_is_set(), wall_clock_seconds(), activity_steps_total(), activity_movement_total());
+		history_poll(wall_clock_is_set(), wall_clock_seconds(), activity_steps_total(), activity_movement_total(),
+		             !inputs_charging() && !power_is_off());
 		motor_poll();
 		commands_poll();
 		update_gate_poll();

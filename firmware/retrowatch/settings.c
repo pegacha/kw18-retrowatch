@@ -1,7 +1,9 @@
 // The app's settings, kept across restarts. See settings.h.
 //
 // The record's body is a list of entries, a length byte then the packet;
-// an erased length (0xFF) ends it.
+// an erased length (0xFF) ends it. The app pads its packets with zeros: those
+// at the end aren't kept, so every kind fits in one record, and they're put
+// back when a packet is read.
 
 #include "settings.h"
 
@@ -65,15 +67,24 @@ static int setting_key(const u8 *packet, int length)
 		return length > 2 && packet[1] == 0 && packet[2] == 1 ? 0x1D00 : -1;
 	case 0x2A:  // 2A 01 seconds sets the screen-on time; 2A 00 only asks
 		return length > 2 && packet[1] == 1 ? 0x2A00 : -1;
-	case 0x2C:  // 2C 1D index name: the watch's name, by packet; anything else asks
-		return length > 3 && packet[1] == 0x1D ? 0x2C00 | packet[2] : -1;
+	case 0x2C:  // 2C 1D 00 name: the watch's name; anything else asks
+		return length > 3 && packet[1] == 0x1D && packet[2] == 0 ? 0x2C00 : -1;
 	default:
 		return -1;
 	}
 }
 
-// Reads the entry at `offset` of the newest record into `packet`. Returns its
-// length, 0 at the end.
+// A packet's length without the zeros at its end.
+static int length_kept(const u8 *packet, int length)
+{
+	while (length > 1 && packet[length - 1] == 0) {
+		--length;
+	}
+	return length;
+}
+
+// Reads the entry at `offset` of the newest record into `packet`, with zeros
+// up to MAX_PACKET. Returns the length kept, 0 at the end.
 static int read_entry(u32 offset, u8 *packet)
 {
 	if (!ring.newest || offset >= BODY_SIZE) {
@@ -84,6 +95,7 @@ static int read_entry(u32 offset, u8 *packet)
 	if (length == END || length == 0 || length > MAX_PACKET || offset + 1 + length > BODY_SIZE) {
 		return 0;
 	}
+	memset(packet, 0, MAX_PACKET);
 	records_read(ring.newest, offset + 1, packet, length);
 	return length;
 }
@@ -108,7 +120,7 @@ void settings_replay(void (*apply)(const u8 *packet, int length))
 	u32 offset = 0;
 	int length;
 	while ((length = read_entry(offset, packet)) > 0) {
-		apply(packet, length);
+		apply(packet, MAX_PACKET);
 		offset += 1 + length;
 	}
 	replaying = 0;
@@ -120,12 +132,13 @@ void settings_remember(const u8 *packet, int length)
 	if (key < 0 || replaying) {
 		return;
 	}
+	length = length_kept(packet, length);
 	u8 kept[MAX_PACKET];
 	u32 offset = 0;
 	int kept_length;
 	while ((kept_length = read_entry(offset, kept)) > 0) {
-		if (setting_key(kept, kept_length) == key) {
-			if (kept_length == length && memcmp(kept, packet, length) == 0) {
+		if (setting_key(kept, MAX_PACKET) == key) {
+			if (length_kept(kept, kept_length) == length && memcmp(kept, packet, length) == 0) {
 				return;  // unchanged
 			}
 			break;
@@ -142,7 +155,8 @@ void settings_remember(const u8 *packet, int length)
 	offset = 0;
 	while ((kept_length = read_entry(offset, kept)) > 0) {
 		offset += 1 + kept_length;
-		if (setting_key(kept, kept_length) == key) {
+		kept_length = length_kept(kept, kept_length);  // an older version kept the zeros
+		if (setting_key(kept, MAX_PACKET) == key) {
 			continue;
 		}
 		if (!write_entry(record, written, kept, kept_length)) {
@@ -162,8 +176,8 @@ int settings_find(u8 opcode, int slot, u8 packet[SETTINGS_MAX_PACKET])
 	u32 offset = 0;
 	int length;
 	while ((length = read_entry(offset, packet)) > 0) {
-		if (setting_key(packet, length) == key) {
-			return length;
+		if (setting_key(packet, MAX_PACKET) == key) {
+			return MAX_PACKET;
 		}
 		offset += 1 + length;
 	}

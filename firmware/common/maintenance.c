@@ -161,7 +161,7 @@ static void prepare_update(void)
 {
 	u8 packet[PACKET_SIZE] = {OP_UPDATE};
 	enum update_gate_state gate = update_gate_state();
-	int started = gate == GATE_PREPARING || gate == GATE_OPEN;
+	int started = gate == GATE_PREPARING || (gate == GATE_OPEN && restore_report->state == RESTORE_KEPT);
 	packet[1] = !started && writes_refused() ? RESTORE_ERR_BATTERY_LOW : update_gate_prepare();
 	packet[2] = update_gate_state();
 	packet[3] = update_gate_sectors_done();

@@ -107,6 +107,10 @@ static void test_labels(void)
 	check(minute(2, 9, 0, 0, &slot) == SCHEDULE_ALARM, "label: a once alarm with a label rings");
 	schedule_alarm_label(1, label);
 	check(strcmp(label, "Pills ?") == 0, "label: and its screen still has the label");
+	set_alarm(1, 1, 9, 5, ".......", 1);
+	check(minute(2, 9, 5, 0, &slot) == SCHEDULE_ALARM, "label: a once alarm without one rings");
+	schedule_alarm_label(1, label);
+	check(label[0] == 0, "label: and doesn't show the one the slot had before");
 	schedule_alarm_label(7, label);
 	check(label[0] == 0, "label: no such slot gives \"\"");
 }

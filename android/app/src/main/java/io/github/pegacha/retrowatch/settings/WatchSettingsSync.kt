@@ -1,7 +1,7 @@
 package io.github.pegacha.retrowatch.settings
 
-import io.github.pegacha.retrowatch.ble.ConnectionState
 import io.github.pegacha.retrowatch.watch.WatchManager
+import java.time.LocalDateTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -9,8 +9,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -29,22 +27,40 @@ class WatchSettingsSync(
 
     init {
         scope.launch {
-            watchManager.status
-                .map { it.connection }
-                .distinctUntilChanged()
-                .collect { connection ->
-                    if (connection == ConnectionState.READY && store.load() != null) {
-                        delay(AFTER_CONNECT_DELAY_MS) // after the clock and device info
-                        sendToWatch(_settings.value)
-                    }
+            watchManager.sessions.collect { session ->
+                if (session > 0 && store.load() != null) {
+                    delay(AFTER_CONNECT_DELAY_MS) // after the clock and device info
+                    switchOffSpentAlarms()
+                    sendToWatch(_settings.value)
                 }
+            }
+        }
+        scope.launch {
+            while (true) {
+                delay(ALARM_CHECK_MS)
+                switchOffSpentAlarms()
+            }
         }
     }
 
+    @Synchronized
     fun save(settings: WatchSettings) {
+        keep(_settings.value.replacedBy(settings, LocalDateTime.now()))
+        scope.launch { sendToWatch(_settings.value) }
+    }
+
+    /** The watch switches an alarm that rings once off by itself; sent again, it would ring every day. */
+    @Synchronized
+    private fun switchOffSpentAlarms() {
+        val current = _settings.value
+        val updated = current.withoutSpentAlarms(LocalDateTime.now())
+        if (updated != current) keep(updated)
+    }
+
+    @Synchronized
+    private fun keep(settings: WatchSettings) {
         store.save(settings)
         _settings.value = settings
-        scope.launch { sendToWatch(settings) }
     }
 
     private suspend fun sendToWatch(settings: WatchSettings) {
@@ -59,5 +75,6 @@ class WatchSettingsSync(
     private companion object {
         const val AFTER_CONNECT_DELAY_MS = 2_000L
         const val COMMAND_SPACING_MS = 150L
+        const val ALARM_CHECK_MS = 60 * 1000L
     }
 }

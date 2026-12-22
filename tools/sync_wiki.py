@@ -17,11 +17,16 @@ Conversions applied to each note:
 
 Pictures in the notes' attachments folder are copied to the wiki's attachments folder, so
 notes link them with standard Markdown: ![text](attachments/name.svg).
+
+The wiki is public. Nothing is written if a note holds a Bluetooth address, a path on
+someone's computer or an email address that isn't listed below, if it holds any line of
+.private-words (not in git: a phone's model, a town), or if an attachment isn't a picture.
 """
 import argparse
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -32,6 +37,16 @@ WIKI_REMOTE = "https://github.com/pegacha/kw18-retrowatch.wiki.git"
 HOME_NOTE = "KW18 Overview"
 ATTACHMENTS = "attachments"
 GENERATED_FILES = {"_Sidebar.md", "_Footer.md"}
+
+PRIVATE_WORDS_FILE = PROJECT_ROOT / ".private-words"
+PICTURES = {".svg", ".png", ".jpg", ".webp"}
+PRIVATE_PATTERNS = {
+    "Bluetooth address": re.compile(r"\b(?:[0-9A-F]{2}[:-]){5}[0-9A-F]{2}\b", re.IGNORECASE),
+    "path on a computer": re.compile(r"\b[A-Z]:[\\/]+Users\b|/mnt/[a-z]/|/home/\w|/Users/\w", re.IGNORECASE),
+    "email address": re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b"),
+}
+# The stand-in for the watch's address, and companies' published contacts.
+PUBLIC = {"AA:BB:CC:11:22:33", "service@adorone.com", "support@urbandroid.org"}
 
 FRONTMATTER = re.compile(r"\A---\n.*?\n---\n", re.DOTALL)
 OBSIDIAN_LINK = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]")
@@ -69,6 +84,25 @@ def build_sidebar(note_names: list[str]) -> str:
 
 
 FOOTER = "_Published from the project's Obsidian notes by `tools/sync_wiki.py`. Edit the notes, not this page._\n"
+
+
+def private_details(vault_folder: Path) -> list[str]:
+    """What must not be published, as "note:line: what"."""
+    words = PRIVATE_WORDS_FILE.read_text(encoding="utf-8").split("\n") if PRIVATE_WORDS_FILE.exists() else []
+    patterns = dict(PRIVATE_PATTERNS)
+    for word in filter(None, map(str.strip, words)):
+        patterns[f'"{word}"'] = re.compile(rf"\b{re.escape(word)}\b", re.IGNORECASE)
+
+    found = []
+    for note in sorted(vault_folder.glob("*.md")):
+        for number, line in enumerate(note.read_text(encoding="utf-8").splitlines(), start=1):
+            for what, pattern in patterns.items():
+                if any(match not in PUBLIC for match in pattern.findall(line)):
+                    found.append(f"{note.name}:{number}: {what}")
+    for attachment in (vault_folder / ATTACHMENTS).rglob("*"):
+        if attachment.is_file() and attachment.suffix.lower() not in PICTURES:
+            found.append(f"{attachment.name}: not a picture")
+    return found
 
 
 def run_git(checkout: Path, *args: str) -> str:
@@ -135,6 +169,10 @@ def main() -> None:
     args = parser.parse_args()
     if args.vault is None:
         parser.error(f"give --vault, or put the notes folder in {VAULT_PATH_FILE.name}")
+
+    private = private_details(args.vault)
+    if private:
+        sys.exit("Not published. Take these out of the notes first:\n" + "\n".join(private))
 
     ensure_checkout(args.wiki)
     write_pages(args.vault, args.wiki)

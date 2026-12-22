@@ -36,6 +36,8 @@ desktop.ini
 build/
 local.properties
 .vault-path
+.firmware-check
+.private-words
 *.iml
 .kotlin/
 tools/gradle/

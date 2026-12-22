@@ -6,6 +6,7 @@
 #include "face.h"
 
 #define MAGIC          0x53465752  // "RWFS"
+#define MAGIC_NEW      0xD3465752  // the same with one more bit set: not drawn yet
 #define SECTOR         0x1000
 #define PAGE           256
 #define CHUNK          32
@@ -14,6 +15,7 @@
 
 static u32 active;            // the slot drawn, 0 for the built-in face
 static u32 active_generation;
+static u8 not_drawn_yet;      // the active slot still has MAGIC_NEW
 static u32 target;            // the slot being written, 0 for none
 static u32 target_size;
 static u32 sectors_erased;
@@ -33,6 +35,11 @@ static void put32(u8 *out, u32 value)
 	out[1] = value >> 8;
 	out[2] = value >> 16;
 	out[3] = value >> 24;
+}
+
+static int may_write(void)
+{
+	return !write_allowed || write_allowed();
 }
 
 static int in_slots(u32 address, u32 length)
@@ -69,7 +76,7 @@ static int is_erased(u32 address, u32 length)
 // Erases one sector of the slots, and nothing else.
 static __attribute__((noinline, noclone)) int erase_face_sector(u32 sector)
 {
-	if (sector % SECTOR != 0 || !in_slots(sector, SECTOR)) {
+	if (!may_write() || sector % SECTOR != 0 || !in_slots(sector, SECTOR)) {
 		return 0;
 	}
 	for (int attempt = 0; attempt < WRITE_ATTEMPTS; ++attempt) {
@@ -85,7 +92,7 @@ static __attribute__((noinline, noclone)) int erase_face_sector(u32 sector)
 // can't take data from flash), never across a page, and checks them.
 static __attribute__((noinline, noclone)) int program_face(u32 address, const u8 *data, u32 length)
 {
-	if (!in_slots(address, length)) {
+	if (!may_write() || !in_slots(address, length)) {
 		return 0;
 	}
 	u8 chunk[CHUNK];
@@ -121,6 +128,7 @@ int face_store_load(void)
 {
 	active = 0;
 	active_generation = 0;
+	not_drawn_yet = 0;
 	u32 generation_a, size_a, generation_b, size_b;
 	int good_a = read_header(FACE_SLOT_A, &generation_a, &size_a);
 	int good_b = read_header(FACE_SLOT_B, &generation_b, &size_b);
@@ -155,7 +163,7 @@ int face_store_begin(u32 size)
 	if (target && size == target_size && bytes_received == 0) {
 		return FACE_STORE_OK;
 	}
-	if (write_allowed && !write_allowed()) {
+	if (!may_write()) {
 		return FACE_STORE_BATTERY_LOW;
 	}
 	target = active == FACE_SLOT_A ? FACE_SLOT_B : FACE_SLOT_A;
@@ -191,6 +199,9 @@ int face_store_write(u32 offset, const u8 *data, u32 length)
 	if (!target || sectors_erased < sectors_needed || offset != bytes_received) {
 		return FACE_STORE_OUT_OF_ORDER;
 	}
+	if (!may_write()) {
+		return FACE_STORE_BATTERY_LOW;
+	}
 	if (length > target_size - offset) {
 		length = target_size - offset;  // the padding of the last packet
 	}
@@ -223,7 +234,7 @@ int face_store_finish(void)
 	}
 	u32 generation = active_generation + 1;
 	u8 header[FACE_SLOT_HEADER];
-	put32(header, MAGIC);
+	put32(header, MAGIC_NEW);
 	put32(header + 4, generation);
 	put32(header + 8, target_size);
 	put32(header + 12, ~generation);
@@ -233,20 +244,38 @@ int face_store_finish(void)
 	face_load(NULL, slot + FACE_SLOT_HEADER, target_size);
 	active = slot;
 	active_generation = generation;
+	not_drawn_yet = 1;
 	return FACE_STORE_OK;
 }
 
-void face_store_forget(void)
+void face_store_drawn(void)
 {
+	if (!not_drawn_yet || !may_write()) {
+		return;
+	}
+	not_drawn_yet = 0;
+	u8 magic[4];  // in RAM, as the driver needs
+	put32(magic, MAGIC);
+	program_face(active, magic, sizeof magic);
+}
+
+int face_store_forget(void)
+{
+	if (!may_write()) {
+		return FACE_STORE_BATTERY_LOW;
+	}
+	int ok = 1;
 	u8 zeros[4] = {0, 0, 0, 0};  // in RAM, as the driver needs
 	u32 generation, size;
 	target = 0;
 	// Zeros over a magic: programming only clears bits, so no erase is needed.
 	if (read_header(FACE_SLOT_A, &generation, &size)) {
-		program_face(FACE_SLOT_A, zeros, sizeof zeros);
+		ok = program_face(FACE_SLOT_A, zeros, sizeof zeros);
 	}
 	if (read_header(FACE_SLOT_B, &generation, &size)) {
-		program_face(FACE_SLOT_B, zeros, sizeof zeros);
+		ok = program_face(FACE_SLOT_B, zeros, sizeof zeros) && ok;
 	}
 	active = 0;
+	not_drawn_yet = 0;
+	return ok ? FACE_STORE_OK : FACE_STORE_FLASH;
 }

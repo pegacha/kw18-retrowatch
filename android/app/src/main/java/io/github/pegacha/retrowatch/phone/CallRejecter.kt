@@ -3,6 +3,7 @@ package io.github.pegacha.retrowatch.phone
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.os.Build
 import android.telecom.TelecomManager
 import android.util.Log
@@ -16,6 +17,12 @@ class CallRejecter(context: Context) {
     fun rejectRingingCall() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || !canReject(appContext)) {
             Log.i(TAG, "Reject pressed, but hanging up isn't allowed")
+            return
+        }
+        // The watch may still show a call that has been answered on the phone meanwhile, and
+        // endCall() would hang that one up.
+        if (appContext.getSystemService(AudioManager::class.java).mode != AudioManager.MODE_RINGTONE) {
+            Log.i(TAG, "Reject pressed, but nothing is ringing")
             return
         }
         val telecom = appContext.getSystemService(TelecomManager::class.java)

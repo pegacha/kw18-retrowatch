@@ -13,6 +13,11 @@ class WatchPreferences(context: Context) {
         get() = preferences.getString(KEY_ADDRESS, null)
         set(value) = preferences.edit { putString(KEY_ADDRESS, value) }
 
+    /** The version of the firmware the watch ran when it last said, or null. */
+    var lastFirmwareVersion: Int?
+        get() = if (preferences.contains(KEY_FIRMWARE)) preferences.getInt(KEY_FIRMWARE, 0) else null
+        set(value) = preferences.edit { if (value == null) remove(KEY_FIRMWARE) else putInt(KEY_FIRMWARE, value) }
+
     var weatherPlace: Place?
         get() {
             val latitude = preferences.getString(KEY_LATITUDE, null)?.toDoubleOrNull() ?: return null
@@ -33,6 +38,7 @@ class WatchPreferences(context: Context) {
 
     private companion object {
         const val KEY_ADDRESS = "address"
+        const val KEY_FIRMWARE = "firmware_version"
         const val KEY_LATITUDE = "weather_latitude"
         const val KEY_LONGITUDE = "weather_longitude"
         const val KEY_CITY = "weather_city"

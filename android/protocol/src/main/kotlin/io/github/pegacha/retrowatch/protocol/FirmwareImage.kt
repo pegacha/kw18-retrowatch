@@ -1,5 +1,6 @@
 package io.github.pegacha.retrowatch.protocol
 
+import java.security.MessageDigest
 import java.util.zip.CRC32
 
 /** Why an image file can't be sent. The message is shown to the user as it is. */
@@ -33,6 +34,10 @@ class FirmwareImage private constructor(private val bytes: ByteArray) {
 
     /** True if the image has a blank or filled identity block for [withIdentity]. */
     val hasIdentityBlock: Boolean get() = indexOf(bytes, IDENTITY_MARKER) >= 0
+
+    /** True for the KW18's stock firmware 2806, byte for byte as firmware/stock has it. */
+    val isKnownStock: Boolean get() =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) } == STOCK_2806_SHA256
 
     fun bytes(): ByteArray = bytes.copyOf()
 
@@ -68,6 +73,8 @@ class FirmwareImage private constructor(private val bytes: ByteArray) {
     companion object {
         /** What the dumper reports as its firmware version; the stock firmware is in the thousands. */
         const val DUMPER_VERSION = WatchFirmware.DUMPER_VERSION
+
+        private const val STOCK_2806_SHA256 = "96a9a5c8d9076f55b0681427260a16bba723262fe9a75991fac1b95b776d11f1"
 
         private const val CHECK_OFFSET = 6
         private const val CHECK_ENABLED = 0x5D

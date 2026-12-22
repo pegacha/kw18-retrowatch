@@ -8,9 +8,16 @@ import android.provider.Telephony
 import android.service.notification.NotificationListenerService
 import android.service.notification.NotificationListenerService.Ranking
 import android.service.notification.StatusBarNotification
+import androidx.core.app.NotificationCompat
 import io.github.pegacha.retrowatch.RetroWatchApplication
 import io.github.pegacha.retrowatch.protocol.NotificationType
+import io.github.pegacha.retrowatch.protocol.WatchCommands
 import io.github.pegacha.retrowatch.protocol.WatchText
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * Receives the phone's notifications (once the user grants notification access in
@@ -22,32 +29,47 @@ class NotificationForwarder : NotificationListenerService() {
     private val notificationApps get() = (application as RetroWatchApplication).notificationApps
     private val phoneOptions get() = (application as RetroWatchApplication).phoneOptionsStore.options.value
 
-    /** Last text forwarded per notification, so updates that don't change the text aren't re-sent. */
-    private val lastForwardedText = mutableMapOf<String, String>()
-
-    /** When each app's text was last forwarded, so one posted again and again buzzes once. */
-    private val recentlyForwarded = mutableMapOf<String, Long>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val filter = RepeatFilter(SystemClock::elapsedRealtime)
 
     override fun onNotificationPosted(notification: StatusBarNotification) {
-        if (!shouldForward(notification)) return
+        if (notification.packageName == packageName || isGroupSummary(notification)) return
+        // Seen, whether it goes on or not: the app's list is where the user looks for it.
         notificationApps.recordSeen(notification.packageName)
-        if (!notificationApps.isForwarded(notification.packageName)) return
+        if (!shouldForward(notification) || !notificationApps.isForwarded(notification.packageName)) return
 
         val text = formatText(notification.notification) ?: return
-        if (lastForwardedText[notification.key] == text) return
-        lastForwardedText[notification.key] = text
-        if (!isCall(notification) && sentRecently(notification.packageName, text)) return
-
-        watchManager.sendNotification(typeFor(notification), text)
+        val post = RepeatFilter.Post(
+            key = notification.key,
+            packageName = notification.packageName,
+            text = text,
+            messageTime = messageTime(notification.notification),
+            repeatsMatter = isCall(notification) || notification.notification.category in PERSONAL_CATEGORIES,
+        )
+        if (!filter.take(post)) return
+        scope.launch {
+            val sent = watchManager.sendAndWait(WatchCommands.notification(typeFor(notification), text))
+            // Not on the watch, so if it's posted again it isn't a repeat.
+            if (!sent) filter.forget(post)
+        }
     }
 
-    override fun onNotificationRemoved(notification: StatusBarNotification) {
-        lastForwardedText.remove(notification.key)
+    override fun onNotificationRemoved(notification: StatusBarNotification) = filter.removed(notification.key)
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
     }
+
+    /** When the newest message in it was written, for telling "ok" and another "ok" apart; 0 if it doesn't say. */
+    private fun messageTime(notification: Notification): Long =
+        NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
+            ?.messages?.lastOrNull()?.timestamp ?: 0
+
+    private fun isGroupSummary(notification: StatusBarNotification): Boolean =
+        (notification.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
 
     private fun shouldForward(notification: StatusBarNotification): Boolean {
-        val isGroupSummary = (notification.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
-        if (notification.packageName == packageName || isGroupSummary) return false
         if (phoneOptions.followDoNotDisturb && !passesDoNotDisturb(notification)) return false
         // A ringing call's notification is "ongoing", like an active call's; only the ringing one goes out.
         if (isCall(notification)) return phoneOptions.forwardCalls && isIncomingCall(notification)
@@ -67,16 +89,6 @@ class NotificationForwarder : NotificationListenerService() {
         val ranking = Ranking()
         val ranked = currentRanking?.getRanking(notification.key, ranking) ?: false
         return ranked && ranking.importance < NotificationManager.IMPORTANCE_DEFAULT
-    }
-
-    /** True if this app sent the same text within [REPEAT_WINDOW_MS]; otherwise notes it as sent now. */
-    private fun sentRecently(packageName: String, text: String): Boolean {
-        val now = SystemClock.elapsedRealtime()
-        recentlyForwarded.values.removeAll { now - it > REPEAT_WINDOW_MS }
-        val key = "$packageName\n$text"
-        if (key in recentlyForwarded) return true
-        recentlyForwarded[key] = now
-        return false
     }
 
     /** Whether Do Not Disturb, with its exceptions, lets this notification through on the phone. */
@@ -125,7 +137,13 @@ class NotificationForwarder : NotificationListenerService() {
     }
 
     private companion object {
-        const val REPEAT_WINDOW_MS = 15 * 60 * 1000L
+        /** From people, or set by the user: the same words again are news. */
+        val PERSONAL_CATEGORIES = setOf(
+            Notification.CATEGORY_MESSAGE,
+            Notification.CATEGORY_REMINDER,
+            Notification.CATEGORY_EVENT,
+            Notification.CATEGORY_ALARM,
+        )
 
         val BACKGROUND_CATEGORIES = setOf(
             Notification.CATEGORY_PROGRESS,

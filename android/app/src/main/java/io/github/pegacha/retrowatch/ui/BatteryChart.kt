@@ -95,7 +95,7 @@ fun BatteryChart(readings: List<BatteryReading>, forecast: BatteryForecast?, ran
         for (step in 0..3) {
             val time = start.plus(range.span.multipliedBy(step.toLong()).dividedBy(3))
             val label = textMeasurer.measure(if (step == 3) "now" else tickFormat.format(time), labelStyle)
-            val x = (plot.x(time) - label.size.width / 2).coerceIn(plot.left, size.width - label.size.width)
+            val x = (plot.x(time) - label.size.width / 2).coerceIn(plot.left, maxOf(plot.left, size.width - label.size.width))
             drawText(label, topLeft = Offset(x, plot.bottom + 4.dp.toPx()))
         }
         val nowX = plot.x(now)
@@ -118,7 +118,7 @@ fun BatteryChart(readings: List<BatteryReading>, forecast: BatteryForecast?, ran
             val label = textMeasurer.measure(text, tooltipStyle)
             val padding = 6.dp.toPx()
             val boxSize = Size(label.size.width + padding * 2, label.size.height + padding * 2)
-            val boxLeft = (point.x - boxSize.width / 2).coerceIn(plot.left, plot.right - boxSize.width)
+            val boxLeft = (point.x - boxSize.width / 2).coerceIn(plot.left, maxOf(plot.left, plot.right - boxSize.width))
             val boxTop = if (point.y - boxSize.height - 8.dp.toPx() > plot.top) point.y - boxSize.height - 8.dp.toPx() else point.y + 8.dp.toPx()
             drawRoundRect(colors.surfaceContainerHighest, Offset(boxLeft, boxTop), boxSize, CornerRadius(padding))
             drawText(label, topLeft = Offset(boxLeft + padding, boxTop + padding))

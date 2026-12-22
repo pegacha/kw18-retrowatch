@@ -4,7 +4,8 @@
 //   - Rescue: an image of ours starts by making the previous firmware
 //     bootable again (restore.h). Only when that failed and the previous
 //     image can't boot does the gate open by itself, aimed at that image's
-//     bank, so the watch can be given a working firmware again. See
+//     bank, so the watch can be given a working firmware again. That bank
+//     must be blank: from RetroWatch 33 update_gate_prepare() erases it. See
 //     firmware/dumper/README.md, "Updates while stuck".
 //   - RetroWatch's own update path: once RetroWatch is kept, the app asks for
 //     an update (update_gate_prepare()). The other bank is released and
@@ -27,7 +28,7 @@ void update_gate_init(restore_report_t *report);
 
 int update_gate_allowed(void);
 
-// RetroWatch's own update path. Starts preparing the other bank (once) and
+// RetroWatch's own update path, and the rescue's. Starts preparing the other bank (once) and
 // returns RESTORE_OK, or why it can't (an enum restore_error).
 int update_gate_prepare(void);
 
@@ -36,6 +37,10 @@ enum update_gate_state update_gate_state(void);
 // Sectors of the other bank erased so far, and how many there are.
 int update_gate_sectors_done(void);
 int update_gate_sector_count(void);
+
+// Gives up a prepared update no packet came for; another can be prepared. A
+// rescue's gate stays open.
+void update_gate_close(void);
 
 // Call on every main-loop pass: erases the next sector when it's time.
 void update_gate_poll(void);

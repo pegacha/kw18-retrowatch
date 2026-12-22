@@ -1,8 +1,13 @@
 package io.github.pegacha.retrowatch.watch
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.content.ContextCompat
 import io.github.pegacha.retrowatch.ble.ConnectionState
 import io.github.pegacha.retrowatch.ble.LinkSettings
 import io.github.pegacha.retrowatch.ble.WatchConnection
@@ -16,11 +21,17 @@ import io.github.pegacha.retrowatch.protocol.Opcode
 import io.github.pegacha.retrowatch.protocol.ReplyParser
 import io.github.pegacha.retrowatch.protocol.RestoreState
 import io.github.pegacha.retrowatch.protocol.TelinkOta
+import io.github.pegacha.retrowatch.protocol.RestoreError
+import io.github.pegacha.retrowatch.protocol.UpdateGate
 import io.github.pegacha.retrowatch.protocol.WatchCommands
 import io.github.pegacha.retrowatch.protocol.WatchFirmware
 import io.github.pegacha.retrowatch.protocol.WatchReply
 import io.github.pegacha.retrowatch.protocol.WeatherReport
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.CRC32
 import kotlinx.coroutines.CoroutineScope
@@ -36,9 +47,13 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Everything the UI shows about the watch. */
@@ -53,6 +68,10 @@ data class WatchStatus(
     val lastTimeSync: LocalDateTime? = null,
     /** True while a firmware image is going to the watch; everything else waits. */
     val updating: Boolean = false,
+    /** The version the watch last said it runs, also while it isn't connected. */
+    val lastFirmwareVersion: Int? = null,
+    /** Whether the watch draws a face the app sent; null until it says. */
+    val customFace: Boolean? = null,
 ) {
     /** The firmware the connected watch runs, once it has said; null while not connected. */
     val firmware: WatchFirmware?
@@ -62,6 +81,16 @@ data class WatchStatus(
     val runningOurFirmware: Boolean get() = firmware?.isOurs == true
 
     val runningRetroWatch: Boolean get() = firmware == WatchFirmware.RETROWATCH
+
+    /** Whether to offer what only RetroWatch has: it's what the watch runs, or last ran. */
+    val hasRetroWatch: Boolean
+        get() = lastFirmwareVersion?.let { WatchFirmware.fromVersion(it) } == WatchFirmware.RETROWATCH
+
+    /** Whether the watch takes faces from the app. */
+    val takesFaces: Boolean get() = hasRetroWatch && (lastFirmwareVersion ?: 0) >= FaceTransfer.FIRST_VERSION
+
+    /** Connected, and not taken up by an update. */
+    val ready: Boolean get() = connection == ConnectionState.READY && !updating
 }
 
 /**
@@ -75,7 +104,9 @@ class WatchManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val connection = WatchConnection(context.applicationContext, scope)
 
-    private val _status = MutableStateFlow(WatchStatus(savedAddress = preferences.savedWatchAddress))
+    private val _status = MutableStateFlow(
+        WatchStatus(savedAddress = preferences.savedWatchAddress, lastFirmwareVersion = preferences.lastFirmwareVersion),
+    )
     val status: StateFlow<WatchStatus> = _status.asStateFlow()
 
     private val _replies = MutableSharedFlow<WatchReply>(extraBufferCapacity = 256)
@@ -90,7 +121,61 @@ class WatchManager(
     var deviceInfoPacket: ByteArray? = null
         private set
 
+    private val _sessions = MutableStateFlow(0)
+
+    /**
+     * Goes up each time the watch becomes [WatchStatus.ready]: connected, or done with an update
+     * that kept everything else waiting. What has to be sent on every connection follows this.
+     */
+    val sessions: StateFlow<Int> = _sessions.asStateFlow()
+
+    /**
+     * Held by whatever needs the watch to itself: an update, a face, a flash read, or the app
+     * about to replace itself with a newer build.
+     */
+    private val transferLock = Mutex()
+
+    /** Keeps the phone's processor on during a transfer, also with the screen off. */
+    private val wakeLock = context.getSystemService(PowerManager::class.java)
+        .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RetroWatch:transfer")
+        .apply { setReferenceCounted(false) }
+
+    /** The offset from UTC the watch's clock was last set with. */
+    @Volatile
+    private var clockOffset: ZoneOffset? = null
+
+    private val clockChanges = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = syncTime()
+    }
+
     init {
+        ContextCompat.registerReceiver(
+            context.applicationContext,
+            clockChanges,
+            IntentFilter().apply {
+                addAction(Intent.ACTION_TIME_CHANGED)
+                addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            },
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        scope.launch {
+            // Android says nothing when summer time starts or ends. Every few hours it's set
+            // anyway: the watch's clock drifts.
+            var checks = 0
+            while (true) {
+                delay(CLOCK_CHECK_MS)
+                val offset = ZoneId.systemDefault().rules.getOffset(Instant.now())
+                if (offset != clockOffset || ++checks % CLOCK_CHECKS_PER_SYNC == 0) syncTime()
+            }
+        }
+        scope.launch {
+            status.map { it.ready }.distinctUntilChanged().collect { ready ->
+                if (ready) _sessions.update { it + 1 }
+            }
+        }
+        scope.launch {
+            sessions.collect { if (it > 0) onWatchReady() }
+        }
         scope.launch {
             connection.state.collect { state ->
                 if (state != ConnectionState.READY) deviceInfoPacket = null
@@ -100,10 +185,9 @@ class WatchManager(
                     if (state == ConnectionState.READY) {
                         it.copy(connection = state)
                     } else {
-                        it.copy(connection = state, batteryPercent = null, deviceInfo = null)
+                        it.copy(connection = state, batteryPercent = null, deviceInfo = null, customFace = null)
                     }
                 }
-                if (state == ConnectionState.READY) onWatchReady()
             }
         }
         scope.launch {
@@ -142,12 +226,19 @@ class WatchManager(
     fun forgetWatch() {
         connection.disconnect()
         preferences.savedWatchAddress = null
+        preferences.lastFirmwareVersion = null
         _status.value = WatchStatus()
     }
 
     fun disconnect() = connection.disconnect()
 
-    fun syncTime() = send(listOf(WatchCommands.timeSync()))
+    fun syncTime() = send(listOf(timePacket()))
+
+    private fun timePacket(): ByteArray {
+        val now = ZonedDateTime.now()
+        clockOffset = now.offset
+        return WatchCommands.timeSync(now)
+    }
 
     fun findWatch(enabled: Boolean) = send(listOf(WatchCommands.findWatch(enabled)))
 
@@ -194,14 +285,14 @@ class WatchManager(
      * update; if it refuses some, the transfer goes back to where it is. [onProgress] gets the
      * percentage sent. Returns null once the face is drawn, or why not.
      */
-    suspend fun sendFace(face: ByteArray, onProgress: (Int) -> Unit): String? {
+    suspend fun sendFace(face: ByteArray, onProgress: (Int) -> Unit): String? = alone { transferFace(face, onProgress) }
+
+    private suspend fun transferFace(face: ByteArray, onProgress: (Int) -> Unit): String? {
         val info = _status.value.deviceInfo
         if (!isConnected || info == null) return "the watch isn't connected"
         if (info.firmware != WatchFirmware.RETROWATCH || info.firmwareVersion < FaceTransfer.FIRST_VERSION) {
             return "the watch needs RetroWatch ${FaceTransfer.FIRST_VERSION} or later"
         }
-        if (_status.value.updating) return "an update is under way"
-
         // The slot is erased a sector every 150 ms; ask until it's done.
         val erasingUntil = SystemClock.elapsedRealtime() + FACE_ERASE_TIMEOUT_MS
         while (true) {
@@ -248,18 +339,58 @@ class WatchManager(
         return if (result.code == 0) null else FaceTransfer.describe(result.code)
     }
 
-    /** Back to the watch's built-in face. Returns false if the watch didn't confirm it. */
-    suspend fun useBuiltInFace(): Boolean =
-        awaitReply(FaceTransfer.useBuiltIn()) { it is WatchReply.FaceInUse } != null
+    /** Back to the watch's built-in face. Returns null once it's drawn, or why not. */
+    suspend fun useBuiltInFace(): String? = alone {
+        val reply = awaitReply(FaceTransfer.useBuiltIn()) { it is WatchReply.BuiltInFaceResult } as WatchReply.BuiltInFaceResult?
+        when {
+            reply == null -> "the watch didn't answer"
+            reply.error != 0 -> FaceTransfer.describe(reply.error)
+            else -> null
+        }
+    }
+
+    /** Runs a transfer with the watch to itself, or says that something else has it. */
+    private suspend fun alone(transfer: suspend () -> String?): String? {
+        if (!transferLock.tryLock()) return BUSY
+        try {
+            wakeLock.acquire(MAX_TRANSFER_MS)
+            return transfer()
+        } finally {
+            if (wakeLock.isHeld) wakeLock.release()
+            transferLock.unlock()
+        }
+    }
+
+    /** Runs a long [read] with the watch to itself, on a fast link. Null if something else has it. */
+    suspend fun <T : Any> readFast(read: suspend () -> T): T? {
+        var result: T? = null
+        alone {
+            connection.requestFastConnection()
+            try {
+                result = read()
+            } finally {
+                connection.relaxConnection()
+            }
+            null
+        }
+        return result
+    }
+
+    /** Waits until no transfer runs, and lets none start while [block] does. */
+    suspend fun whenIdle(block: suspend () -> Unit) = transferLock.withLock { block() }
 
     /** Sends [packet] and waits for the first reply that [matches], or null after a while. */
-    private suspend fun awaitReply(packet: ByteArray, matches: (WatchReply) -> Boolean): WatchReply? = coroutineScope {
+    private suspend fun awaitReply(
+        packet: ByteArray,
+        timeoutMs: Long = STATUS_TIMEOUT_MS,
+        matches: (WatchReply) -> Boolean,
+    ): WatchReply? = coroutineScope {
         val answer = async(start = CoroutineStart.UNDISPATCHED) { replies.first(matches) }
         if (!connection.write(listOf(packet))) {
             answer.cancel()
             return@coroutineScope null
         }
-        withTimeoutOrNull(STATUS_TIMEOUT_MS) { answer.await() }.also { if (it == null) answer.cancel() }
+        withTimeoutOrNull(timeoutMs) { answer.await() }.also { if (it == null) answer.cancel() }
     }
 
     /**
@@ -271,10 +402,24 @@ class WatchManager(
      * When the link stalls or drops part-way, it reconnects and carries on (see
      * [TelinkOta.resumeIndex]), up to [MAX_RESUMES] times and while the watch's time limit for
      * the update has room left.
+     *
+     * RetroWatch first frees and erases the bank the update goes into; [onPreparing] gets the
+     * sectors erased so far and how many there are.
      */
-    suspend fun sendFirmwareUpdate(packets: List<ByteArray>, onProgress: (Int) -> Unit): String? {
-        if (!isConnected) return "not connected"
-        val toStock = _status.value.deviceInfo?.firmware == WatchFirmware.STOCK
+    suspend fun sendFirmwareUpdate(
+        packets: List<ByteArray>,
+        onPreparing: (Int, Int) -> Unit,
+        onProgress: (Int) -> Unit,
+    ): String? = alone { transferFirmware(packets, onPreparing, onProgress) }
+
+    private suspend fun transferFirmware(
+        packets: List<ByteArray>,
+        onPreparing: (Int, Int) -> Unit,
+        onProgress: (Int) -> Unit,
+    ): String? {
+        val info = _status.value.deviceInfo
+        if (!isConnected || info == null) return "not connected"
+        val toStock = info.firmware == WatchFirmware.STOCK
         val windowMs = if (toStock) STOCK_UPDATE_WINDOW_MS else OUR_UPDATE_WINDOW_MS
         // The stock firmware gets the vendor app's pace. Ours runs a 60 ms link and has room
         // for 8 incoming packets: unpaced, Android packs about 5 into each connection event,
@@ -282,11 +427,16 @@ class WatchManager(
         val pauseMs = if (toStock) WatchConnection.PACKET_PAUSE_MS else OUR_PACKET_PAUSE_MS
         _status.update { it.copy(updating = true) }
         try {
-            waitForSettledLink()?.let { return it }
+            // After an earlier transfer the interval is one this app asked for, and stays it.
+            waitForSettledLink { isSlowSetting(it) || (!toStock && connection.intervalRequested) }?.let { return it }
+            var prepared = false
             if (!toStock) {
                 // Without the watch's status there's no telling where the update would land.
                 val status = readWatchStatus() ?: return NO_STATUS_REFUSED
-                if (inRescueModeWithUnknownBanks(status)) {
+                if (preparesItsBank(info, status)) {
+                    prepareForUpdate(onPreparing)?.let { return it }
+                    prepared = true
+                } else if (inRescueModeWithUnknownBanks(status)) {
                     if (!rescueBankBlank(status)) {
                         logBankHeaders()
                         return RESCUE_MODE_REFUSED
@@ -318,7 +468,7 @@ class WatchManager(
                 if (timeLeftMs < MIN_TIME_TO_RESUME_MS) return "$stopped, too late in the watch's time limit to carry on"
                 resumes++
                 connection.log.add("Update: $stopped; reconnecting to carry on (try $resumes of $MAX_RESUMES)")
-                reconnectForResume(timeLeftMs, toStock)?.let { return "$stopped; $it" }
+                reconnectForResume(timeLeftMs, toStock, prepared)?.let { return "$stopped; $it" }
                 from = TelinkOta.resumeIndex(confirmed)
             }
             connection.refreshServicesOnNextConnection()
@@ -327,8 +477,43 @@ class WatchManager(
             onProgress(packets.size)
             return null
         } finally {
+            connection.relaxConnection()
             _status.update { it.copy(updating = false) }
         }
+    }
+
+    /** Whether this RetroWatch erases the bank an update goes into when asked: kept, or from 33 on also in a rescue. */
+    private fun preparesItsBank(info: WatchReply.DeviceInfo, status: DumperReply.Status): Boolean =
+        info.firmware == WatchFirmware.RETROWATCH &&
+            (status.kept || (status.updateAllowed && info.firmwareVersion >= FIRST_WITH_PREPARED_RESCUE))
+
+    /**
+     * Has RetroWatch free and erase its other bank, and waits until it takes the update.
+     * Returns null when it's ready, or why not.
+     */
+    private suspend fun prepareForUpdate(onPreparing: (Int, Int) -> Unit): String? {
+        val until = SystemClock.elapsedRealtime() + PREPARE_TIMEOUT_MS
+        while (SystemClock.elapsedRealtime() < until) {
+            val reply = awaitReply(DumperCommands.prepareUpdate(), PREPARE_REPLY_TIMEOUT_MS) {
+                it is DumperReply.UpdatePreparation || (it is DumperReply.Refused && it.opcode == DumperCommands.UPDATE)
+            }
+            when {
+                reply is DumperReply.Refused -> return "RetroWatch refused the update (${reply.code})"
+                reply is DumperReply.UpdatePreparation && reply.error != RestoreError.OK ->
+                    return "RetroWatch can't take an update: ${reply.error.label}"
+                reply is DumperReply.UpdatePreparation && reply.gate == UpdateGate.FAILED ->
+                    return "RetroWatch couldn't erase its other bank; it keeps running as it was"
+                reply is DumperReply.UpdatePreparation && reply.ready -> {
+                    connection.log.add("Update: the watch's other bank is erased")
+                    return null
+                }
+                reply is DumperReply.UpdatePreparation -> onPreparing(reply.sectorsErased, reply.sectorCount)
+                !isConnected -> return "the link dropped while the watch made room"
+                else -> Unit  // busy erasing, or a slow link: ask again
+            }
+            delay(PREPARE_POLL_MS)
+        }
+        return "RetroWatch didn't get ready for the update in time"
     }
 
     /**
@@ -336,7 +521,7 @@ class WatchManager(
      * the watch asked for, and checks the watch is still in the update: a restart loses it, and
      * then carrying on is pointless. Returns null when ready, or why not.
      */
-    private suspend fun reconnectForResume(timeLeftMs: Long, toStock: Boolean): String? {
+    private suspend fun reconnectForResume(timeLeftMs: Long, toStock: Boolean, prepared: Boolean): String? {
         connection.restartLink()
         val waitMs = minOf(RECONNECT_TIMEOUT_MS, timeLeftMs - MIN_TIME_TO_RESUME_MS / 2)
         val ready = withTimeoutOrNull(waitMs) {
@@ -352,7 +537,7 @@ class WatchManager(
             if (settings == null || !isUpdateSetting(settings)) return RESTARTED
         } else {
             waitForSettledLink(quietMs = STUCK_QUIET_PAUSE_MS, accept = ::isWatchSetting)?.let { return it }
-            if (!updateGateStillOpen()) return RESTARTED
+            if (!updateGateStillOpen(prepared)) return RESTARTED
             speedUpLink()
         }
         return null
@@ -380,9 +565,9 @@ class WatchManager(
      * Whether our firmware still takes the update: its gate is open until it restarts. Asks
      * its status directly, since [sendDumperCommand] refuses while an update runs.
      */
-    private suspend fun updateGateStillOpen(): Boolean {
+    private suspend fun updateGateStillOpen(prepared: Boolean): Boolean {
         val status = readWatchStatus()
-        val takesIt = status != null && status.updateAllowed && !inRescueModeWithUnknownBanks(status)
+        val takesIt = status != null && status.updateAllowed && (prepared || !inRescueModeWithUnknownBanks(status))
         connection.log.add("Update: the watch ${if (takesIt) "still takes the update" else "no longer takes the update"}")
         return takesIt
     }
@@ -507,9 +692,10 @@ class WatchManager(
      * packet of the image arrived, so the watch comes back with the firmware it had.
      * Returns null when the packet went out, or why it didn't.
      */
-    suspend fun cancelWatchUpdate(): String? {
+    suspend fun cancelWatchUpdate(): String? = alone { endWatchUpdate() }
+
+    private suspend fun endWatchUpdate(): String? {
         if (!isConnected) return "not connected"
-        if (_status.value.updating) return "a transfer is still running"
         _status.update { it.copy(updating = true) }
         try {
             // A watch stuck on its update screen never asks for its slow setting: it asks for
@@ -578,34 +764,40 @@ class WatchManager(
     /** Bluetooth events, newest last, for reading on the phone. */
     val linkLog: StateFlow<List<String>> get() = connection.log.lines
 
-    /** For long reads from the dumper. */
-    fun requestFastConnection() = connection.requestFastConnection()
-
-    /**
-     * Runs after every (re)connection: set the clock, then read what the watch reports. Not
-     * while an update carries on after a lost link: nothing else goes to the watch then.
-     */
+    /** Runs once a [sessions]: sets the clock, then reads what the watch reports. */
     private suspend fun onWatchReady() {
-        if (_status.value.updating) return
-        connection.write(listOf(WatchCommands.timeSync()))
+        if (!_status.value.ready) return
+        connection.write(listOf(timePacket()))
         // The watch sometimes drops a reply when commands arrive back to back.
         delay(COMMAND_SPACING_MS)
         connection.write(listOf(WatchCommands.requestDeviceInfo()))
         delay(COMMAND_SPACING_MS)
         connection.write(listOf(WatchCommands.requestCurrentActivity()))
         refreshBattery()
+        if (_status.value.runningRetroWatch && _status.value.takesFaces) {
+            delay(COMMAND_SPACING_MS)
+            connection.write(listOf(FaceTransfer.info()))
+        }
     }
 
     private fun handleReply(reply: WatchReply) {
-        Log.d(TAG, "Reply: $reply")
+        Log.d(TAG, "Reply: ${reply.javaClass.simpleName}")
         when (reply) {
             is WatchReply.TimeEcho -> _status.update { it.copy(lastTimeSync = reply.watchTime) }
-            is WatchReply.DeviceInfo -> _status.update { it.copy(deviceInfo = reply) }
+            is WatchReply.DeviceInfo -> onDeviceInfo(reply)
+            is WatchReply.FaceInUse -> _status.update { it.copy(customFace = reply.custom) }
+            is WatchReply.FaceResult -> if (reply.code == 0) _status.update { it.copy(customFace = true) }
+            is WatchReply.BuiltInFaceResult -> if (reply.error == 0) _status.update { it.copy(customFace = false) }
             is WatchReply.ActivitySummary -> _status.update { it.copy(activity = reply) }
             is WatchReply.BatteryLevel -> _status.update { it.copy(batteryPercent = reply.percent, charging = reply.charging) }
             else -> Unit // handled by the classes listening to [replies]
         }
         _replies.tryEmit(reply)
+    }
+
+    private fun onDeviceInfo(info: WatchReply.DeviceInfo) {
+        if (preferences.lastFirmwareVersion != info.firmwareVersion) preferences.lastFirmwareVersion = info.firmwareVersion
+        _status.update { it.copy(deviceInfo = info, lastFirmwareVersion = info.firmwareVersion) }
     }
 
     private companion object {
@@ -636,9 +828,23 @@ class WatchManager(
         const val FAST_LINK_WAIT_MS = 3_000L
         const val BANK_HEADER_BLOCKS = 2
 
+        /** Longer than any transfer: a whole flash read on a slow link takes about 20 minutes. */
+        const val MAX_TRANSFER_MS = 40 * 60 * 1000L
+        const val BUSY = "something else is being sent or read"
+
+        /** The first RetroWatch that erases the bank before a rescue update too. */
+        const val FIRST_WITH_PREPARED_RESCUE = 33
+        /** Erasing the other bank takes about 5 s; leave room for a slow link. */
+        const val PREPARE_TIMEOUT_MS = 60_000L
+        const val PREPARE_REPLY_TIMEOUT_MS = 6_000L
+        const val PREPARE_POLL_MS = 1_000L
+
+        const val CLOCK_CHECK_MS = 5 * 60 * 1000L
+        const val CLOCK_CHECKS_PER_SYNC = 72 // every 6 hours
+
         /**
-         * Our firmware in rescue mode with no known banks lets the SDK write to the other bank
-         * without erasing it first, so the update can't land, and the receiver's clean-up after
+         * RetroWatch before 33, in rescue mode with no known banks, lets the SDK write to the other
+         * bank without erasing it first, so the update can't land, and the receiver's clean-up after
          * a failed packet could erase a bank its start-up check counts on (2026-12-17).
          */
         const val NO_STATUS_REFUSED = "The watch didn't say what state it's in, so nothing was sent. Try again."

@@ -78,7 +78,8 @@ fun WatchFaceSection(
     faceSend: FaceSendState,
     connected: Boolean,
     takesFaces: Boolean,
-    onPutOnWatch: (WatchSettings) -> Unit,
+    customFace: Boolean?,
+    onPutOnWatch: () -> Unit,
 ) {
     val context = LocalContext.current
     val original = remember { loadBuiltInFace(context) }
@@ -129,11 +130,17 @@ fun WatchFaceSection(
         if (faceSend.sending) {
             Text("Sending… ${faceSend.percent}%")
         } else {
-            Button(onClick = { onPutOnWatch(settings) }, enabled = connected && (settings.originalFace || takesFaces)) {
+            Button(onClick = onPutOnWatch, enabled = connected && (settings.originalFace || takesFaces)) {
                 Text("Put on the watch")
             }
         }
         faceSend.message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        customFace?.let { custom ->
+            Text(
+                if (custom) "The watch shows a face sent from the app." else "The watch shows its original face.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
         if (!takesFaces) {
             Text(
                 "Faces other than the original need RetroWatch ${FaceTransfer.FIRST_VERSION} or later on the watch.",
@@ -161,7 +168,7 @@ private fun FaceChooser(settings: WatchSettings, takesFaces: Boolean, onChange: 
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .clickable { open = true },
+                .clickable(onClickLabel = "Choose a face") { open = true },
         )
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             DropdownMenuItem(

@@ -10,6 +10,7 @@
 #include "face.h"
 
 #include "lcd.h"
+#include "watchdog_ctl.h"
 #include "records.h"
 
 #define MAGIC_0 'R'
@@ -791,6 +792,7 @@ static void paint_strip(const area_t *strip, const face_values_t *v)
 	u16 *row = pixels - strip->x0;
 	lcd_area_begin(strip->x0, strip->y0, strip->x1 - strip->x0, strip->y1 - strip->y0);
 	for (int y = strip->y0; y < strip->y1; ++y) {
+		watchdog_feed();  // a face from the app can be slow to paint
 		for (int x = strip->x0; x < strip->x1; ++x) {
 			row[x] = colours[0];
 		}
@@ -840,6 +842,7 @@ static u32 file_crc(u32 size)
 	u32 crc = 0xFFFFFFFF;
 	u8 chunk[CHUNK];
 	for (u32 at = 0; at < size; at += CHUNK) {
+		watchdog_feed();  // a full slot takes about a second
 		u32 count = size - at < CHUNK ? size - at : CHUNK;
 		face_read(at, chunk, count);
 		for (u32 i = 0; i < count; ++i) {

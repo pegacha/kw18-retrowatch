@@ -51,6 +51,8 @@ all: $(BUILD_DIR)/$(TARGET).bin
 # Static safety checks: who can write flash, and the image layout.
 check: $(BUILD_DIR)/$(TARGET).bin
 	$(TC32_HOME)/bin/tc32-elf-objdump -dr $(BUILD_DIR)/$(TARGET).elf > $(BUILD_DIR)/$(TARGET).dis
+	$(TC32_HOME)/bin/tc32-elf-objdump -r $(BUILD_DIR)/$(TARGET).elf | \
+		awk '/^RELOCATION RECORDS/ { data = !/\.(text|ram_code|vectors)\]/ } data' >> $(BUILD_DIR)/$(TARGET).dis
 	$(TC32_HOME)/bin/tc32-elf-nm -S -n $(BUILD_DIR)/$(TARGET).elf > $(BUILD_DIR)/$(TARGET).sym
 	python3 $(COMMON)/check_image.py $(BUILD_DIR)/$(TARGET).dis $(BUILD_DIR)/$(TARGET).sym $<
 
