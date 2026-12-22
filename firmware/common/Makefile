@@ -33,10 +33,10 @@ test-update-progress: | $(BUILD_DIR)
 	$(BUILD_DIR)/test_update_progress $(KW18_IMAGE)
 
 # The KW18 install over SWS (tools/swsdump/swsflash.py), on the watch's own
-# flash: the original dump published in firmware/stock (or another, with
+# flash: the original published in firmware/stock (or another, with
 #   make test-kw18 KW18_DUMP=/path/to/dump.bin).
 # The RetroWatch image the catalog offers, which is the one swsflash.py writes.
-KW18_DUMP ?= $(CURDIR)/../stock/kw18-flash-20261216.bin
+KW18_DUMP ?= $(CURDIR)/../stock/kw18-stock-2806.bin
 KW18_IMAGE = ../../$(shell awk '$$1 == "retrowatch" { print $$5 }' ../images/catalog.txt)
 
 # RetroWatch's own signature, so its folder comes before the stand-ins.

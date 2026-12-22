@@ -10,14 +10,12 @@ tools/jadx/
 # Vendor material: large and not ours to redistribute.
 # Raw flash dumps stay out of git by default, since they hold a watch's address.
 # The exceptions are the cleaned stock image and its update image in firmware/stock (see its README),
-# the KW18's original dump (published by its owner's decision), and our own packed images in firmware/images.
+# and our own packed images in firmware/images.
 backup/
 *.bin
 !tools/swsdump/swsdump_sticks3.merged.bin
 !firmware/stock/kw18-stock-2806.bin
 !firmware/stock/kw18-stock-2806-update.bin
-# The watch's raw original flash, published by its owner's decision (for swsflash.py).
-!firmware/stock/kw18-flash-20261216.bin
 # Our own images, packed with a blank identity block, for the app to download.
 !firmware/images/*.bin
 # Its hash and source are recorded in the Obsidian notes.

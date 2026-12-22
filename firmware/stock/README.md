@@ -4,29 +4,37 @@
 flash on 2026-12-16 with our BLE dumper (`firmware/dumper`). The flash was read twice and both
 reads matched.
 
-It's a full 512 KB flash image with the watch's private areas blanked to `FF`, so every address in
-it is the address on the chip. Kept:
+It's a full 512 KB flash image, so every address in it is the address on the chip, and it holds
+everything the stock firmware needs: written to a KW18, it brings the original firmware back as on a
+new watch. The watch's private data is blanked to `FF`, which is also how erased flash reads. Kept:
 
 | Flash range | Contents |
 |---|---|
-| `0x00000`–`0x1BFFF` | the firmware. The image is the first 113,124 bytes (`KNLT` boot flag set, size field at `0x18`); the rest of the range is zeros |
-| `0x3C000`–`0x67FFF` | what looks like graphics: fonts and watch faces |
+| `0x00000`–`0x1CFFF` | the firmware: the first 113,124 bytes (`KNLT` boot flag set, size field at `0x18`), then zeros |
+| `0x3C000`–`0x6DFFF` | the graphics: faces, icons, labels and pictures, then zeros |
+| `0x6E000`–`0x74FFF` | the 12×12 Unicode font, and one byte of the SDK's pairing storage, which the stock firmware doesn't use |
 
-Blanked:
+Blanked, and what the stock firmware does about it when it starts (read from its disassembly):
 
-| Flash range | Why |
-|---|---|
-| `0x1E000`–`0x1EFFF` | stored notification texts |
-| `0x20000`–`0x2CFFF` | our dumper, which held the watch's address |
-| `0x6E000`–`0x74FFF` | not identified yet |
-| `0x76000`–`0x76FFF` | the watch's own Bluetooth address and calibration |
-| `0x78000`–`0x7AFFF` | records with timestamps, most likely activity and sleep history |
+| Flash range | What was there | On a blank one |
+|---|---|---|
+| `0x1E000`–`0x1EFFF` | stored notifications | no notifications |
+| `0x20000`–`0x3BFFF` | the update bank, which held our dumper | nothing: it's only used while updating |
+| `0x76000`–`0x76FFF` | the watch's own Bluetooth address | it makes up an address (`A5:48:E3`, the prefix every KW18 shares, and three random bytes) and saves it |
+| `0x78000`–`0x7BFFF` | settings and activity history | it erases them, and saves its default settings |
 
-The firmware itself carries the address prefix `A5:48:E3` that every KW18 shares; the last three
-bytes of each watch's address live in the blanked sector at `0x76000`.
+This has been checked in the code, not by starting a watch from this file.
+
+## Restoring from it
+
+- **The whole watch, as it was**: this file, with a programmer that writes the chip's flash over SWS.
+  To keep a watch's own address, leave its sectors `0x76000` and `0x77000` as they are.
+- **Only the firmware, over Bluetooth**: the update image below. It doesn't bring back the rest of the
+  flash, where RetroWatch keeps its own data: sent watch faces go over the stock graphics and font
+  (`0x3C000`–`0x73FFF`), and its settings and history over the stock ones (`0x78000` on).
 
 SHA-256:
-- this file: `8b35344b7449b30bb00427f3b87c6e19af3bdc8fa8082deb104922527e977dbf`
+- this file: `1f1ea55aab628477e535ceae109563c18bfe2d733f6f52129cdccf70cbfa4f19`
 - the firmware image alone (first 113,124 bytes): `33e2cd1dcdbfb288d4b94703fcde841d20450f94d30f2049845612bfcf93639e`
 
 ## The update image

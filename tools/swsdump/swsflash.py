@@ -6,9 +6,10 @@ Usage:
 
 It writes the flash the watch would have if the stock firmware had just
 installed RetroWatch through its own update: the original flash from
-ORIGINAL_DUMP (the dump of the watch taken before any of our firmware ran),
-with RetroWatch in the second bank (0x20000) and the stock image's "KNLT"
-marker zeroed. That is where every RetroWatch install has started from, and
+ORIGINAL_DUMP (firmware/stock/kw18-stock-2806.bin: the watch's flash before any
+of our firmware ran, its private data blanked), with RetroWatch in the second
+bank (0x20000) and the stock image's "KNLT" marker zeroed. The watch's own
+Bluetooth address and calibration stay as they are on it. That is where every RetroWatch install has started from, and
 the update-path tests too. RetroWatch then starts on trial: it makes the stock
 firmware bootable again, so a restart brings stock back until the app keeps
 RetroWatch.
@@ -44,9 +45,12 @@ OUR_SIGNATURE = b"KW18-"
 SECTOR_ATTEMPTS = 3
 STATUS_PROTECT = 0x1C       # BP0-BP2, as restore.c checks: with these clear nothing is protected
 
-# The KW18's dump from 2026-12-16 (kw18-flash-20261216-1932.bin and -1934.bin,
-# identical), taken with the stock firmware 2806 running.
-KNOWN_ORIGINAL_SHA256 = "7534b176d292a654ea0f55336414d21d1ea8976d73545ce916af60906754ba61"
+# firmware/stock/kw18-stock-2806.bin: the KW18's flash as read on 2026-12-16 with
+# the stock firmware 2806 on it, its private data blanked.
+KNOWN_ORIGINAL_SHA256 = "1f1ea55aab628477e535ceae109563c18bfe2d733f6f52129cdccf70cbfa4f19"
+
+# Each watch's own Bluetooth address and crystal calibration, which the original doesn't have.
+OWN_SECTORS = (0x76000, 0x77000)
 
 
 class PlanError(Exception):
@@ -104,6 +108,14 @@ def plan_target(original, image):
     target[SECOND_BANK + FLAG_OFFSET] = VALID_FLAG
     target[FLAG_OFFSET:FLAG_OFFSET + 4] = b"\x00\x00\x00\x00"  # the stock update zeroes the old marker
     return bytes(target)
+
+
+def keep_own_sectors(target, current):
+    """The target with the watch's own address and calibration, as it holds them now."""
+    kept = bytearray(target)
+    for address in OWN_SECTORS:
+        kept[address:address + SECTOR_SIZE] = current[address:address + SECTOR_SIZE]
+    return bytes(kept)
 
 
 def differing_sectors(flash, target, first, last):
@@ -292,6 +304,7 @@ def install(programmer, target, backup_path, ask=True, resume_path=None):
         pathlib.Path(backup_path).write_bytes(current)
         print(f"Saved {backup_path} (SHA-256 {hashlib.sha256(current).hexdigest()})")
 
+    target = keep_own_sectors(target, current)
     sectors = count_sectors(current, target)
     if sectors == 0:
         print("\nThe flash already matches: nothing to write.")
@@ -346,7 +359,7 @@ def main():
         except KeyboardInterrupt:
             sys.exit("\nStopped. Run this again to carry on.")
 
-    print("\nDone: the watch restarted into RetroWatch 15, on trial. Open the app, let it "
+    print("\nDone: the watch restarted into RetroWatch, on trial. Open the app, let it "
           "connect, and keep RetroWatch on the firmware screen.")
 
 

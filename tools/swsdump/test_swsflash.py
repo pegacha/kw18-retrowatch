@@ -8,9 +8,11 @@ at 0x30000. The test checks that:
 - after every single erase and program, the boot ROM would start a complete image;
 - a run stopped at any erase or program (the StickS3 unplugged, the watch's
   battery running out) finishes the job when run again;
-- reads that sometimes come back wrong are outvoted, and the result is exact.
+- reads that sometimes come back wrong are outvoted, and the result is exact;
+- the watch keeps its own Bluetooth address, which the original doesn't have.
 """
 
+import concurrent.futures
 import contextlib
 import io
 import os
@@ -66,6 +68,7 @@ class Images:
         flash[BANK_B + 8:BANK_B + 12] = bytes(4)
         flash[0x30000:0x30019] = bytes(0x19)
         flash[0x74000:0x74100] = b"\x5a" * 0x100   # pairing data written since
+        flash[0x76000:0x76006] = bytes.fromhex("332211ccbbaa")   # its own address
         return flash
 
     def boots(self, flash):
@@ -149,39 +152,55 @@ def run(flash, images, target, rng, stop_at=None, glitch_rate=0.0, resume_from=N
     return stick.writes
 
 
+def stop_and_run_again(images, now, planned, target, stop_at):
+    """Stops a run at one write, then runs again. Returns what went wrong, or None."""
+    rng = random.Random(stop_at)
+    flash = bytearray(now)
+    try:
+        run(flash, images, planned, rng, stop_at=stop_at)
+        return f"the run wasn't stopped at write {stop_at}"
+    except Stopped:
+        pass
+    # Every second time, carry on from the backup the stopped run saved.
+    resume_from = bytes(now) if stop_at % 2 == 0 else None
+    run(flash, images, planned, rng, resume_from=resume_from)
+    if flash != target:
+        return f"after a stop at write {stop_at}, running again didn't finish"
+    return None
+
+
 def main():
     rng = random.Random(2026)
     images = Images(rng)
     original = images.original(rng)
     target = swsflash.plan_target(bytes(original), bytes(images.rw15))
     now = images.now(original)
+    if target[0x76000:0x77000] != b"\xff" * SECTOR:
+        sys.exit("FAIL: the original has an address of its own")
+    planned, target = target, bytearray(target)
+    target[0x76000:0x77000] = now[0x76000:0x77000]
 
     if images.boots(now) is not images.rw13 or images.boots(target) is not images.rw15:
         sys.exit("FAIL: the made-up flash doesn't start where it should")
 
     flash = bytearray(now)
-    writes = run(flash, images, target, rng)
+    writes = run(flash, images, planned, rng)
     if flash != target:
         sys.exit("FAIL: a clean run didn't reach the target")
     print(f"ok   a clean run: {writes} erases and programs, every step bootable")
 
-    for stop_at in range(1, writes + 1):
-        flash = bytearray(now)
-        try:
-            run(flash, images, target, rng, stop_at=stop_at)
-            sys.exit(f"FAIL: the run wasn't stopped at write {stop_at}")
-        except Stopped:
-            pass
-        # Every second time, carry on from the backup the stopped run saved.
-        resume_from = bytes(now) if stop_at % 2 == 0 else None
-        run(flash, images, target, rng, resume_from=resume_from)
-        if flash != target:
-            sys.exit(f"FAIL: after a stop at write {stop_at}, running again didn't finish")
+    with concurrent.futures.ProcessPoolExecutor() as pool:
+        stops = [pool.submit(stop_and_run_again, images, now, planned, target, stop_at)
+                 for stop_at in range(1, writes + 1)]
+        for stop in concurrent.futures.as_completed(stops):
+            if stop.result():
+                pool.shutdown(cancel_futures=True)
+                sys.exit(f"FAIL: {stop.result()}")
     print(f"ok   stopped at each of the {writes} writes, then run again (half of them "
           "from the saved backup): always finished")
 
     flash = bytearray(now)
-    run(flash, images, target, rng, glitch_rate=0.05)
+    run(flash, images, planned, rng, glitch_rate=0.05)
     if flash != target:
         sys.exit("FAIL: glitchy reads left the flash wrong")
     print("ok   one read in 20 wrong: outvoted, the flash is exact")

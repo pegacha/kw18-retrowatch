@@ -23,10 +23,10 @@ Bluetooth on its own, with a proven way back.
 For a KW18 stuck on a RetroWatch that can't take updates (RetroWatch 13 was,
 see `firmware/retrowatch/README.md`, Risks). It writes the flash the watch
 would have if the stock firmware had just installed the newest RetroWatch: the
-watch's original dump, with RetroWatch in the second bank and the stock
+original flash (`firmware/stock/kw18-stock-2806.bin`), with RetroWatch in the second bank and the stock
 image's marker zeroed. RetroWatch then starts on trial, so a restart brings
-the stock firmware back until the app keeps RetroWatch. That flash is tested
-on the original dump, with every power cut, by `make test-kw18` in
+the stock firmware back until the app keeps RetroWatch. The original has no
+Bluetooth address in it: the watch keeps its own. That flash is tested, with every power cut, by `make test-kw18` in
 `firmware/common`.
 
 You need:
@@ -48,7 +48,7 @@ Steps:
    It always fetches the newest version, and so does a saved copy of
    `flash.ps1`: run as a file, it updates itself first. It downloads the tools
    and the newest RetroWatch image (from the repository's catalog) into
-   `%USERPROFILE%\kw18-flash`, and finds the dump by its SHA-256. Nothing
+   `%USERPROFILE%\kw18-flash`, and checks the original flash by its SHA-256. Nothing
    already there is installed again:
    - pyserial is installed only if it's missing;
    - esptool is installed only if the StickS3 needs flashing;
@@ -77,7 +77,8 @@ a watch that loses power halfway starts something:
 2. That flag set. Both banks are bootable, and the ROM still picks bank 0.
 3. Bank 0's marker zeroed. From here the ROM starts the new RetroWatch.
 4. The stock firmware into bank 0, the sector with the marker last.
-5. The rest of the flash, as in the dump.
+5. The rest of the flash, as in the original, except the watch's own address
+   and calibration.
 
 `test_swsflash.py` checks this against a simulated StickS3. It stops the run
 at each erase and program, runs again (every second time from the saved

@@ -327,7 +327,7 @@ nothing outside the two banks may change. All images in the test share one
 signature and layout, the worst case. A deliberately wrong keep order (zero
 the previous image first) fails at once.
 
-On the KW18's own flash (the original dump in `firmware/stock`), from
+On the KW18's own flash (the original in `firmware/stock`, its private data blanked), from
 `firmware/common`:
 
 - `make test-kw18`: the install `swsflash.py` writes, with the catalog's

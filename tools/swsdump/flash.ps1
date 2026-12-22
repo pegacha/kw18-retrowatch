@@ -15,7 +15,8 @@
 #
 # Before running: wire the StickS3 to the watch (G1 to SWS, GND to GND), plug
 # the StickS3 into this PC. Needs Python 3 on the PATH. The watch's original
-# dump comes from the repository (firmware/stock).
+# flash comes from the repository (firmware/stock), without its Bluetooth address:
+# swsflash.py keeps the one on the watch.
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"  # makes Invoke-WebRequest much faster
@@ -25,7 +26,7 @@ $repositoryUrl = "https://raw.githubusercontent.com/pegacha/kw18-retrowatch/main
 $sourceUrl = "$repositoryUrl/tools/swsdump"
 $workFolder = Join-Path $HOME "kw18-flash"
 $espressifUsbId = "VID_303A"
-$originalDumpSha256 = "7534B176D292A654EA0F55336414D21D1EA8976D73545CE916AF60906754BA61"
+$originalSha256 = "1F1EA55AAB628477E535CEAE109563C18BFE2D733F6F52129CDCCF70CBFA4F19"
 $flashSize = 524288
 # The query string skips GitHub's few-minute cache, so a fix pushed just now is picked up.
 $cacheBuster = [DateTime]::UtcNow.Ticks
@@ -150,15 +151,15 @@ try {
     Write-Host "`n== Checking pyserial"
     Install-PythonPackage $python "pyserial" "serial"
 
-    Write-Host "`n== Getting the watch's original dump"
-    $original = "kw18-flash-20261216.bin"
-    if (-not ((Test-Path $original) -and (Get-FileHash $original -Algorithm SHA256).Hash -eq $originalDumpSha256)) {
+    Write-Host "`n== Getting the watch's original flash"
+    $original = "kw18-stock-2806.bin"
+    if (-not ((Test-Path $original) -and (Get-FileHash $original -Algorithm SHA256).Hash -eq $originalSha256)) {
         Get-Source "$repositoryUrl/firmware/stock/$original" $original
     }
-    if ((Get-FileHash $original -Algorithm SHA256).Hash -ne $originalDumpSha256) {
-        throw "The downloaded dump's SHA-256 doesn't match. Run this again."
+    if ((Get-FileHash $original -Algorithm SHA256).Hash -ne $originalSha256) {
+        throw "The downloaded original's SHA-256 doesn't match. Run this again."
     }
-    Write-Host "Original dump: $original (SHA-256 checked)"
+    Write-Host "Original flash: $original (SHA-256 checked)"
 
     Write-Host "`n== Checking the StickS3"
     $port = Wait-StickPort
