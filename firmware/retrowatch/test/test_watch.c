@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "activity.h"
+#include "battery.h"
 #include "bluetooth.h"
 #include "board.h"
 #include "drivers.h"
@@ -850,6 +851,42 @@ static void test_rescue(void)
 	check(update_gate_allowed(), "and never stops taking one");
 }
 
+// The level once the ADC has read `raw` for ten minutes.
+static int level_at(int raw)
+{
+	battery_raw_mv = raw * 295 / 256;
+	run(600);
+	return battery_percent();
+}
+
+static void test_battery_level(void)
+{
+	battery_raw_mv = 2100 * 295 / 256;
+	start();
+
+	charger = 1;
+	check(level_at(2250) == 100, "100 % while the charger pushes");
+	check(level_at(2205) == 100, "and once it has stopped and the voltage has settled");
+	charger = 0;
+	int unplugged = level_at(2178);
+	check(unplugged >= 90 && unplugged < 100, "a little less off the charger");
+	check(level_at(2184) == unplugged, "a load that stops isn't a charge");
+	check(level_at(2050) == 51, "half way");
+	check(level_at(2100) > 70, "a real rise counts");
+
+	check(level_at(2010) == 20 && battery_allows_flash_writes(), "20 % is where it was, and still takes an update");
+	check(level_at(2008) < 20 && !battery_allows_flash_writes(), "below it, no update");
+	check(level_at(1950) == 0 && battery_allows_saving(), "0 % is where it was");
+	check(level_at(1948) == 0 && !battery_allows_saving(), "below it, nothing is saved");
+
+	int last = 0;
+	for (int mv = 2200; mv <= 2700; ++mv) {
+		int percent = battery_percent_from_mv(mv);
+		check(percent >= last && percent - last <= 2 && percent <= 100, "the table rises evenly");
+		last = percent;
+	}
+}
+
 static void test_low_battery(void)
 {
 	start();
@@ -953,6 +990,7 @@ int main(void)
 		{"an update", test_update},
 		{"an update abandoned", test_update_abandoned},
 		{"the rescue", test_rescue},
+		{"the battery level", test_battery_level},
 		{"low battery", test_low_battery},
 		{"a new face", test_new_face},
 		{"a night on the charger", test_night_on_the_charger},

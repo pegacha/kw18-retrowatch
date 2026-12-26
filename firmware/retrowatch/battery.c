@@ -4,22 +4,35 @@
 
 #include "board.h"
 #include "drivers.h"
+#include "inputs.h"
 
 #define BATTERY_EVERY_MS 10000
 
-// The stock table (2806, flash 0x1917C), in the ADC's raw counts: 100 % at
-// or above the first, 0 % below the last, 10 % per step in between. The
-// SDK gives millivolts, raw * 295 / 256, so the table is turned into those.
+// 100 % at or above the first, 0 % below the last, 10 % per step in between,
+// in the ADC's raw counts. The SDK gives millivolts, raw * 295 / 256, so the
+// table is turned into those.
+//
+// The stock table (2806, flash 0x1917C) is a straight line from 2250 to 1950.
+// This one keeps its last three steps and differs above them:
+// - 2250 is only reached while the charger is still pushing. Once it stops,
+//   a full battery settles at 2200 to 2215, which the stock table calls 85 %.
+// - a Li-Po's voltage hardly moves in the middle of its charge, so the steps
+//   there are closer together.
 #define RAW_TO_MV(raw) ((raw) * 295 / 256)
 static const u16 kLevels[] = {
-	RAW_TO_MV(2250), RAW_TO_MV(2220), RAW_TO_MV(2190), RAW_TO_MV(2160), RAW_TO_MV(2130), RAW_TO_MV(2100),
-	RAW_TO_MV(2070), RAW_TO_MV(2040), RAW_TO_MV(2010), RAW_TO_MV(1980), RAW_TO_MV(1950),
+	RAW_TO_MV(2200), RAW_TO_MV(2165), RAW_TO_MV(2126), RAW_TO_MV(2092), RAW_TO_MV(2066), RAW_TO_MV(2048),
+	RAW_TO_MV(2034), RAW_TO_MV(2022), RAW_TO_MV(2010), RAW_TO_MV(1980), RAW_TO_MV(1950),
 };
 #define LEVEL_COUNT (sizeof kLevels / sizeof kLevels[0])
 
-#define MIN_PERCENT_FOR_WRITES 20
+#define MIN_MV_FOR_WRITES RAW_TO_MV(2010)  // 20 %
+#define MIN_MV_FOR_SAVING RAW_TO_MV(1950)  // 0 %
 
-static int millivolts;
+// A move against the way the battery is going, up off the charger or down
+// on it, is the load changing unless it is at least this much.
+#define WRONG_WAY_PERCENT 5
+
+static int smoothed_x10;  // ten times the voltage, so the division below loses nothing
 static int percent;
 static u32 last_reading;
 
@@ -48,8 +61,8 @@ static int read_pin(void)
 
 void battery_init(void)
 {
-	millivolts = read_pin();
-	percent = battery_percent_from_mv(millivolts);
+	smoothed_x10 = read_pin() * 10;
+	percent = battery_percent_from_mv(battery_millivolts());
 	last_reading = clock_time();
 }
 
@@ -60,8 +73,13 @@ void battery_poll(void)
 	}
 	last_reading = clock_time();
 	// The stock filter: nine parts old, one part new.
-	millivolts = (millivolts * 9 + read_pin()) / 10;
-	percent = battery_percent_from_mv(millivolts);
+	smoothed_x10 += read_pin() - smoothed_x10 / 10;
+
+	int measured = battery_percent_from_mv(battery_millivolts());
+	int wrong_way = inputs_charging() ? percent - measured : measured - percent;
+	if (wrong_way <= 0 || wrong_way >= WRONG_WAY_PERCENT) {
+		percent = measured;
+	}
 }
 
 int battery_percent(void)
@@ -71,15 +89,15 @@ int battery_percent(void)
 
 int battery_millivolts(void)
 {
-	return millivolts;
+	return smoothed_x10 / 10;
 }
 
 int battery_allows_flash_writes(void)
 {
-	return percent >= MIN_PERCENT_FOR_WRITES;
+	return battery_millivolts() >= MIN_MV_FOR_WRITES;
 }
 
 int battery_allows_saving(void)
 {
-	return percent > 0;
+	return battery_millivolts() >= MIN_MV_FOR_SAVING;
 }

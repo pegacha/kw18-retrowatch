@@ -25,7 +25,9 @@ was kept before it, 28 ran on trial; 11,
 - notifications from the app, shown as pages, with the stock firmware's
   buzz (a longer pattern for calls);
 - the vibration motor (PA5), also for "find my watch";
-- the battery level, measured as the stock firmware measures it (`battery.c`);
+- the battery level (`battery.c`), measured as the stock firmware measures it
+  and, from 35, with our own table: 100 % is where a full battery settles,
+  and the middle follows a Li-Po's curve instead of a straight line;
 - steps, from the accelerometer (an SC7A20 on I2C, `accel.c`) through our
   own step counter (`pedometer.c`), counted from midnight;
 - the button (PC7) and the touch key (PC2), and the charger input (PB2,

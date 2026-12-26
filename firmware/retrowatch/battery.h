@@ -1,5 +1,5 @@
-// The battery level, measured as the stock firmware 2806 measures it: the
-// voltage on PB1 through the ADC, smoothed, then the stock table to percent.
+// The battery level: the voltage on PB1 through the ADC, smoothed as the
+// stock firmware 2806 does it, then our own table to percent.
 #pragma once
 
 #include "tl_common.h"
@@ -19,11 +19,11 @@ int battery_percent(void);
 int battery_allows_flash_writes(void);
 
 // Whether settings, messages and history may be written to flash: above the
-// lowest level of the stock table (0 %). Below it the watch switches off.
+// lowest level of the table (0 %). Below it the watch switches off.
 int battery_allows_saving(void);
 
 // The smoothed voltage at the pin, in mV.
 int battery_millivolts(void);
 
-// Pure arithmetic, for tests: the stock table from mV at the pin to percent.
+// Pure arithmetic: the table, from mV at the pin to percent.
 int battery_percent_from_mv(int millivolts);
